@@ -13,7 +13,6 @@ import org.jetbrains.annotations.Nullable;
 import java.text.NumberFormat;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -52,7 +51,7 @@ public class PriorityTaskPicker
 	/** Tracks the number of active threads */
 	private final AtomicInteger occupiedThreadsRef = new AtomicInteger(0);
 	
-	private final AtomicBoolean isShutDownRef = new AtomicBoolean(false);
+	private volatile boolean isShutDown;
 	
 	
 	
@@ -98,6 +97,11 @@ public class PriorityTaskPicker
 		
 		try
 		{
+			if (this.isShutDown)
+			{
+				return;
+			}
+
 			boolean executorPaused = false;
 			
 			// fill up executors that have run for less time first,
@@ -129,20 +133,8 @@ public class PriorityTaskPicker
 					}
 					catch (RejectedExecutionException e)
 					{
-						if (this.isShutDownRef.get())
-						{
-							// Clear this executor's tasks since we no longer expect anything to execute.
-							executor.taskQueue.clear();
-						}
-						else
-						{
-							// This executor is still running, there must have been a glitch with the
-							// underlying thread pool.
-							// Re-queue the task so we don't lose any tasks
-							// (failing to re-queue tasks can cause LODs to fail to load due
-							// to completable futures becoming orphaned).
-							executor.taskQueue.add(task);
-						}
+						// A worker pool can be replaced after reading it but before submitting the task.
+						executor.taskQueue.add(task);
 					}
 				}
 			}
@@ -194,8 +186,35 @@ public class PriorityTaskPicker
 	/** Blocking, shuts down the thread pool immediately, stopping all tasks. */
 	public void shutdownNow()
 	{
-		LOGGER.info("Shutting down PriorityTaskPicker thread pool...");
-		this.isShutDownRef.set(true);
+		List<Runnable> discardedTasks = new ArrayList<>();
+		this.taskPickerLock.lock();
+		try
+		{
+			if (this.isShutDown)
+			{
+				return;
+			}
+			this.isShutDown = true;
+			LOGGER.info("Shutting down PriorityTaskPicker thread pool...");
+			ScheduledFuture<?> scheduledRetry = this.scheduledFutureRef.getAndSet(null);
+			if (scheduledRetry != null)
+			{
+				scheduledRetry.cancel(false);
+			}
+			for (Executor executor : this.executors)
+			{
+				TrackedRunnable task;
+				while ((task = executor.taskQueue.poll()) != null)
+				{
+					discardedTasks.add(task.command);
+				}
+			}
+		}
+		finally
+		{
+			this.taskPickerLock.unlock();
+		}
+		discardedTasks.forEach(PriorityTaskPicker::cancelFutureTask);
 		
 		// signal all executors to shutdown
 		for (int i = 0; i < this.executors.size(); i++)
@@ -217,7 +236,7 @@ public class PriorityTaskPicker
 				{
 					if (!executor.awaitTermination(5, TimeUnit.SECONDS))
 					{
-						executor.shutdownNow();
+						executor.shutdownNow().forEach(PriorityTaskPicker::cancelFutureTask);
 					}
 				}
 			}
@@ -228,6 +247,15 @@ public class PriorityTaskPicker
 		}
 	}
 	
+	private static void cancelFutureTask(Runnable task)
+	{
+		Runnable command = task instanceof TrackedRunnable ? ((TrackedRunnable) task).command : task;
+		if (command instanceof Future<?>)
+		{
+			((Future<?>) command).cancel(false);
+		}
+	}
+
 	///endregion
 	
 	
@@ -266,7 +294,7 @@ public class PriorityTaskPicker
 		private final PriorityTaskPicker.IExecutorCanRunFunc canRunFunc;
 		
 		/** holds the threads this {@link Executor} can run */
-		private RateLimitedThreadPoolExecutor threadPoolExecutor;
+		private volatile RateLimitedThreadPoolExecutor threadPoolExecutor;
 		
 		
 		
@@ -306,8 +334,13 @@ public class PriorityTaskPicker
 		///region
 		
 		@Override
-		public void onConfigValueSet() 
+		public synchronized void onConfigValueSet()
 		{
+			if (this.parentTaskPicker.isShutDown || this.threadPoolExecutor.isShutdown())
+			{
+				return;
+			}
+
 			RateLimitedThreadPoolExecutor oldExecutor = this.threadPoolExecutor;
 			this.threadPoolExecutor = this.createThreadPool();
 			
@@ -331,15 +364,18 @@ public class PriorityTaskPicker
 		@Override
 		public void execute(@NotNull Runnable command)
 		{
-			// needed so we don't try queuing tasks that will never be completed
-			if (this.threadPoolExecutor.isShutdown())
+			if (this.parentTaskPicker.isShutDown || this.threadPoolExecutor.isShutdown())
 			{
 				throw new RejectedExecutionException("Thread pool ["+this.name+"] shutdown.");
 			}
-			
-			
-			this.taskQueue.add(new TrackedRunnable(this.parentTaskPicker, this, command));
-			
+			TrackedRunnable task = new TrackedRunnable(this.parentTaskPicker, this, command);
+			this.taskQueue.add(task);
+			// Shutdown may have drained the queue between the first check and insertion.
+			if (this.parentTaskPicker.isShutDown && this.taskQueue.remove(task))
+			{
+				throw new RejectedExecutionException("Thread pool ["+this.name+"] shutdown.");
+			}
+
 			// Attempt to start the task immediately
 			this.parentTaskPicker.tryStartNextTask();
 		}
@@ -383,7 +419,14 @@ public class PriorityTaskPicker
 		///region
 		
 		@Override
-		public void shutdown() { this.threadPoolExecutor.shutdown(); }
+		public void shutdown()
+		{
+			Config.Common.MultiThreading.numberOfThreads.removeListener(this);
+			synchronized (this)
+			{
+				this.threadPoolExecutor.shutdown();
+			}
+		}
 		
 		@Override
 		public @NotNull List<Runnable> shutdownNow() { return this.threadPoolExecutor.shutdownNow(); }

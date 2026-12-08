@@ -645,7 +645,7 @@ public class FullDataSourceV2Repo extends AbstractDhRepo<Long, FullDataSourceV2D
 	 * to determine chunk counts.
 	 */
 	private final String getRegenChunkCountLimitedSql =
-		"SELECT SUM(power(2, RegenList.SectionDetailLevel + 6)) as ChunkCount \n" +
+		"SELECT SUM(power(2, 2 * RegenList.SectionDetailLevel + 4)) as ChunkCount \n" +
 		"FROM \n" +
 		"( \n" +
 		"   select DetailLevel as SectionDetailLevel, \n" +

@@ -258,6 +258,11 @@ public class LodRequestModule implements Closeable
 		String inProgressCountStr = F3Screen.NUMBER_FORMAT.format(worldGenState.retrievalQueue.getInProgressTaskCount());
 		String totalCountEstimateStr = F3Screen.NUMBER_FORMAT.format(worldGenState.retrievalQueue.getRetrievalEstimatedRemainingChunkCount());
 		String message = "World Gen/Import Tasks: "+waitingCountStr+"/"+totalCountEstimateStr+" (in progress "+inProgressCountStr+")";
+		if (worldGenState.retrievalQueue.isGeneratingLods())
+		{
+			message = "World Gen/Import Tasks: " + waitingCountStr + " waiting, " + inProgressCountStr
+				+ " in progress. Pass estimate: about " + totalCountEstimateStr + " chunk-equivalents.";
+		}
 		
 		// estimated chunks/sec
 		double chunksPerSec = worldGenState.getEstimatedChunksPerSecond();

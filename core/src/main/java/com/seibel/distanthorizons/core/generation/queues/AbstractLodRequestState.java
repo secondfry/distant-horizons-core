@@ -118,7 +118,14 @@ public abstract class AbstractLodRequestState
 			// this helps us track of which queue is which
 			message += "For " + this.dhLevel.getLevelWrapper().getDimensionName() + " ";
 		}
-		message += remainingChunkCountStr + " left.";
+		if (this.retrievalQueue.isGeneratingLods())
+		{
+			message += "About " + remainingChunkCountStr + " chunk-equivalents left in this pass.";
+		}
+		else
+		{
+			message += remainingChunkCountStr + " left.";
+		}
 		
 		// show a message about how to disable progress logging if requested
 		int msToShowDisableInstructions = Config.Common.WorldGenerator.generationProgressDisableMessageDisplayTimeInSeconds.get() * 1_000;
@@ -179,6 +186,11 @@ public abstract class AbstractLodRequestState
 	/** @return -1 if this method isn't supported or available */
 	public double getEstimatedChunksPerSecond()
 	{
+		if (this.retrievalQueue.isGeneratingLods())
+		{
+			return -1;
+		}
+
 		RollingAverage avg = this.retrievalQueue.getRollingAverageChunkGenTimeInMs();
 		if (avg == null)
 		{

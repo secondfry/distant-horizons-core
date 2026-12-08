@@ -70,6 +70,8 @@ public interface IFullDataSourceRetrievalQueue extends Closeable
 	 * Used to make the progress message easier to understand.
 	 */
 	String getRetrievalTypeName();
+
+	default boolean isGeneratingLods() { return false; }
 	
 	//endregion
 	

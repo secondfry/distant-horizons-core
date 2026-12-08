@@ -29,6 +29,7 @@ import com.seibel.distanthorizons.core.config.eventHandlers.*;
 import com.seibel.distanthorizons.core.config.eventHandlers.presets.*;
 import com.seibel.distanthorizons.core.config.types.*;
 import com.seibel.distanthorizons.core.config.types.enums.*;
+import com.seibel.distanthorizons.core.wrapperInterfaces.IVersionConstants;
 import com.seibel.distanthorizons.core.dependencyInjection.SingletonInjector;
 import com.seibel.distanthorizons.core.logging.DhLoggerBuilder;
 import com.seibel.distanthorizons.core.pos.DhSectionPos;
@@ -1530,8 +1531,21 @@ public class Config
 					+ "")
 				.build();
 			
+			private static boolean usesLegacyChunkGenerator()
+			{
+				String version = SingletonInjector.INSTANCE.get(IVersionConstants.class).getMinecraftVersion();
+				return version.equals("1.7.10") || version.equals("1.12.2");
+			}
+
+			public static boolean supportsChunkMode(EDhApiDistantGeneratorMode mode)
+			{
+				return !usesLegacyChunkGenerator() || mode == EDhApiDistantGeneratorMode.PRE_EXISTING_ONLY
+					|| mode == EDhApiDistantGeneratorMode.INTERNAL_SERVER;
+			}
+
 			public static ConfigEntry<EDhApiDistantGeneratorMode> chunkGeneratorMode = new ConfigEntry.Builder<EDhApiDistantGeneratorMode>()
 				.setChatCommandName("generation.chunkMode")
+				.setShowEnumOptionFunc(WorldGenerator::supportsChunkMode)
 				.set(EDhApiDistantGeneratorMode.FEATURES)
 				.comment(""
 					+ "How detailed should LODs be generated outside the vanilla render distance? \n"

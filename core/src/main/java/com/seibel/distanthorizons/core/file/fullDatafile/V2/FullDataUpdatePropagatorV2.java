@@ -588,7 +588,7 @@ public class FullDataUpdatePropagatorV2 implements IDebugRenderable, AutoCloseab
 		
 		
 		// get the positions that need to be regenerated
-		int maxRegenBlockDistance = WorldGenUtil.getMaxRegenDistanceInBlocks();
+		int maxRegenBlockDistance = RadiusScope.regenerationDistance(this.provider);
 		if (MC_CLIENT == null
 			|| !MC_CLIENT.playerExists())
 		{

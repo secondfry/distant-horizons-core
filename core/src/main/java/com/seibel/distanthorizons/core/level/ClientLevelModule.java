@@ -19,6 +19,7 @@
 
 package com.seibel.distanthorizons.core.level;
 
+import com.seibel.distanthorizons.core.file.fullDatafile.V2.RadiusScope;
 import com.seibel.distanthorizons.core.config.Config;
 import com.seibel.distanthorizons.core.dataObjects.fullData.sources.FullDataSourceV2;
 import com.seibel.distanthorizons.core.dependencyInjection.SingletonInjector;
@@ -105,6 +106,7 @@ public class ClientLevelModule implements Closeable, IDataSourceUpdateListenerFu
 		{
 			// close the older renderer
 			clientRenderState.close();
+			RadiusScope.afterResize(this.clientLevel.getFullDataProvider(), clientRenderState);
 			this.ClientRenderStateRef.set(null);
 			
 			// create the new renderer

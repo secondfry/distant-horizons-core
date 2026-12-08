@@ -71,6 +71,7 @@ public class DhWorldGenerator implements IDhApiWorldGenerator
 	public final IChunkGenerator chunkGenerator;
 	@Nullable
 	public final IRoughGenerator roughGenerator;
+	private final SurfaceGenerationTasks surfaceTasks = new SurfaceGenerationTasks();
 	
 	
 	
@@ -175,15 +176,14 @@ public class DhWorldGenerator implements IDhApiWorldGenerator
 		
 		// we want something larger than a chunk,
 		// estimate the surface
-		return CompletableFuture.runAsync(() ->
+		return this.surfaceTasks.submit(worldGeneratorThreadPool, () ->
 			this.roughGenerator.generateSurface(
 				chunkPosMinX, chunkPosMinZ,
 				posX, posZ, detailLevel,
 				pooledFullDataSource,
 				generatorMode,
 				resultConsumer
-			),
-		worldGeneratorThreadPool);
+		));
 	}
 	
 	/** @see WorldGenUtil#regenAllowed(FullDataSourceProviderV2)  */
@@ -310,11 +310,16 @@ public class DhWorldGenerator implements IDhApiWorldGenerator
 	@Override
 	public void close()
 	{
+		CompletableFuture<Void> surfaceDrained = this.surfaceTasks.stop();
 		this.chunkGenerator.close();
 		
 		if (this.roughGenerator != null)
 		{
-			this.roughGenerator.close();
+			surfaceDrained.thenRun(this.roughGenerator::close).exceptionally(exception ->
+			{
+				LOGGER.error("Failed to close surface generator", exception);
+				return null;
+			});
 		}
 	}
 	

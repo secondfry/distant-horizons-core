@@ -46,6 +46,8 @@ import com.seibel.distanthorizons.core.sql.dto.BeaconBeamDTO;
 import com.seibel.distanthorizons.core.sql.repo.BeaconBeamRepo;
 import com.seibel.distanthorizons.core.util.LodUtil;
 import com.seibel.distanthorizons.core.util.ThreadUtil;
+import com.seibel.distanthorizons.core.file.fullDatafile.V2.RadiusScope;
+import com.seibel.distanthorizons.core.file.fullDatafile.GeneratedFullDataSourceProvider;
 import com.seibel.distanthorizons.core.util.WorldGenUtil;
 import com.seibel.distanthorizons.core.util.objects.quadTree.QuadNode;
 import com.seibel.distanthorizons.core.util.objects.quadTree.QuadTree;
@@ -98,6 +100,8 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 	
 	private final AtomicBoolean requeueAllRetrievalTasksRef = new AtomicBoolean(false);
 	private final AtomicBoolean queueThreadRunningRef = new AtomicBoolean(false);
+	private volatile Map<Long, LodRenderSection> seedPreviewDemand;
+	private volatile DhBlockPos2D seedPreviewTargetPos = DhBlockPos2D.ZERO;
 	
 	
 	/**
@@ -260,6 +264,8 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 	{
 		// this data will be updated as we walk through the tree
 		this.tickNodeHolder.clear();
+		Map<Long, LodRenderSection> previewLeaves = RadiusScope.usesClientDemand(this.fullDataSourceProvider, this.level)
+			? new HashMap<>() : null;
 		
 		
 		//===================//
@@ -324,7 +330,7 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 			LodUtil.assertTrue(rootNode != null, "All root nodes should have been created by this point.");
 			this.recursivelyUpdateRenderSectionNode(
 				playerPos, 
-				rootNode, null, rootNode, rootNode.sectionPos);
+				rootNode, null, rootNode, rootNode.sectionPos, previewLeaves);
 		}
 		
 		//endregion
@@ -351,6 +357,13 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 			}
 		}
 		
+		if (previewLeaves != null)
+		{
+			this.seedPreviewTargetPos = playerPos;
+			previewLeaves.keySet().removeIf(pos -> !RadiusScope.intersectsView(pos, playerPos, this.blockRenderDistanceDiameter / 2));
+		}
+		this.updateSeedPreviewDemand(previewLeaves);
+
 		// reloading is for sections that have been loaded once already
 		this.reloadQueuedSections();
 		
@@ -478,7 +491,8 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 			this.queueThreadRunningRef.set(true); // don't run multiple threads at once
 			
 			// needs to be called outside the queue thread to prevent concurrency issues
-			ArrayList<QuadNode<LodRenderSection>> worldGenNodes = this.tickNodeHolder.getWorldGenNodesNearToFar(playerPos);
+			ArrayList<QuadNode<LodRenderSection>> worldGenNodes = previewLeaves == null
+				? this.tickNodeHolder.getWorldGenNodesNearToFar(playerPos) : null;
 			
 			// running on a separate thread allows for faster loading
 			// of finished LODs
@@ -486,7 +500,11 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 			{
 				try
 				{
-					for (int i = 0; i < worldGenNodes.size(); i++)
+					if (previewLeaves != null)
+					{
+						this.findMissingPreviewSections(previewLeaves, playerPos);
+					}
+					for (int i = 0; worldGenNodes != null && i < worldGenNodes.size(); i++)
 					{
 						QuadNode<LodRenderSection> node = worldGenNodes.get(i);
 						if (node == null 
@@ -510,7 +528,7 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 					{
 						int missingPosCountBeforeQueuing = this.missingGenerationPosSet.size();
 						
-						this.startQueuedRetrievalTasks(playerPos);
+						this.startQueuedRetrievalTasks(previewLeaves == null ? playerPos : this.seedPreviewTargetPos);
 						
 						
 						boolean workRemaining = !this.missingGenerationPosSet.isEmpty();
@@ -558,9 +576,9 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 		@NotNull DhBlockPos2D playerPos, 
 		@NotNull QuadNode<LodRenderSection> rootNode, 
 		@Nullable QuadNode<LodRenderSection> parentNode, 
-		@Nullable QuadNode<LodRenderSection> quadNode, 
-		long sectionPos // section pos is needed here since the quad node may be null
-		)
+		@Nullable QuadNode<LodRenderSection> quadNode,
+		long sectionPos, // section pos is needed here since the quad node may be null
+		@Nullable Map<Long, LodRenderSection> previewLeaves)
 	{
 		//=====================//
 		// get/create the node //
@@ -614,13 +632,13 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 		
 		if (DhSectionPos.getDetailLevel(quadNode.sectionPos) > expectedDetailLevel)
 		{
-			return this.onDetailLevelTooLow(playerPos, rootNode, quadNode);
+			return this.onDetailLevelTooLow(playerPos, rootNode, quadNode, previewLeaves);
 		}
 		// the (expectedDetailLevel-1) fixes corners being cut out due to distance calculations using the LOD center 
 		else if (DhSectionPos.getDetailLevel(quadNode.sectionPos) == expectedDetailLevel 
 			|| DhSectionPos.getDetailLevel(quadNode.sectionPos) == expectedDetailLevel - 1)
 		{
-			return this.onDesiredDetailLevel(quadNode, parentNode);
+			return this.onDesiredDetailLevel(quadNode, parentNode, previewLeaves);
 		}
 		else
 		{
@@ -632,7 +650,7 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 			// affects a thin shell of sections around the zoom cone.
 			if (CameraZoom.INSTANCE.magnification > CameraZoom.NOT_ZOOMED_MAGNIFICATION)
 			{
-				return this.onDesiredDetailLevel(quadNode, parentNode);
+				return this.onDesiredDetailLevel(quadNode, parentNode, previewLeaves);
 			}
 			
 			throw new IllegalStateException("LodQuadTree shouldn't be updating renderSections below the expected detail level: [" + expectedDetailLevel + "].");
@@ -644,7 +662,7 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 	private boolean onDetailLevelTooLow(
 		@NotNull DhBlockPos2D playerPos, 
 		@NotNull QuadNode<LodRenderSection> rootNode, 
-		@NotNull QuadNode<LodRenderSection> quadNode)
+		@NotNull QuadNode<LodRenderSection> quadNode, @Nullable Map<Long, LodRenderSection> previewLeaves)
 	{
 		// recursively update each child node
 		int childNodeRenderCount = 0;
@@ -655,7 +673,7 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 			
 			boolean childCanRender = this.recursivelyUpdateRenderSectionNode(
 				playerPos,
-				rootNode, quadNode, childNode, childPos);
+				rootNode, quadNode, childNode, childPos, previewLeaves);
 			if (childCanRender)
 			{
 				// node can be rendered
@@ -704,7 +722,7 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 	/** @return true if the node at this position has uploaded its render data */
 	private boolean onDesiredDetailLevel(
 		@NotNull QuadNode<LodRenderSection> quadNode,
-		@Nullable QuadNode<LodRenderSection> parentNode)
+		@Nullable QuadNode<LodRenderSection> parentNode, @Nullable Map<Long, LodRenderSection> previewLeaves)
 	{
 		// Skip sections that are out-of-bounds.
 		// If not done some sections will appear and/or generate 
@@ -714,6 +732,12 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 			return true;
 		}
 		
+		// A drawable parent can cover this leaf while its finer preview data is retrieved.
+		if (previewLeaves != null)
+		{
+			previewLeaves.put(quadNode.sectionPos, quadNode.value);
+		}
+
 		if (quadNode.value != null 
 			&& quadNode.value.canRender())
 		{
@@ -850,16 +874,103 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 	//=================================//
 	//region world gen
 	
+	private void updateSeedPreviewDemand(@Nullable Map<Long, LodRenderSection> leaves)
+	{
+		Map<Long, LodRenderSection> previous = this.seedPreviewDemand;
+		if (Objects.equals(leaves, previous))
+		{
+			return;
+		}
+		synchronized (this.fullDataSourceProvider)
+		{
+			this.seedPreviewDemand = leaves;
+			if (leaves == null)
+			{
+				return;
+			}
+			if (previous != null)
+			{
+				previous.forEach((pos, section) ->
+				{
+					if (leaves.get(pos) != section)
+					{
+						section.queuedMissingSectionsForRetrieval = false;
+					}
+				});
+			}
+			this.fullDataSourceProvider.removeRetrievalRequestIf(pos -> !isInPreviewDemand(leaves, pos));
+			this.missingGenerationPosSet.removeIf(pos -> !isInPreviewDemand(leaves, pos));
+		}
+	}
+
+	private boolean isGenerationWanted(long pos)
+	{
+		Map<Long, LodRenderSection> demand = this.seedPreviewDemand;
+		return demand == null || isInPreviewDemand(demand, pos);
+	}
+
+	private static boolean isInPreviewDemand(Map<Long, LodRenderSection> demand, long pos)
+	{
+		// A split request supplies its demanded ancestor at a finer detail.
+		while (true)
+		{
+			if (demand.containsKey(pos))
+			{
+				return true;
+			}
+			if (DhSectionPos.getDetailLevel(pos) >= FullDataSourceProviderV2.ROOT_SECTION_DETAIL_LEVEL)
+			{
+				return false;
+			}
+			pos = DhSectionPos.getParentPos(pos);
+		}
+	}
+
+	private void findMissingPreviewSections(Map<Long, LodRenderSection> leaves, DhBlockPos2D playerPos)
+	{
+		ArrayList<LodRenderSection> sections = new ArrayList<>();
+		for (LodRenderSection section : leaves.values())
+		{
+			if (!section.queuedMissingSectionsForRetrieval)
+			{
+				sections.add(section);
+			}
+		}
+		sections.sort(Comparator.comparingInt(section -> RadiusScope.distanceToSection(section.pos, playerPos)));
+		int limit = GeneratedFullDataSourceProvider.getMaxRetrievalQueueCount();
+		for (LodRenderSection section : sections)
+		{
+			if (this.missingGenerationPosSet.size() >= limit)
+			{
+				return;
+			}
+			synchronized (this.fullDataSourceProvider)
+			{
+				Map<Long, LodRenderSection> current = this.seedPreviewDemand;
+				if (current == null || current.get(section.pos) != section || section.queuedMissingSectionsForRetrieval)
+				{
+					continue;
+				}
+				section.queuedMissingSectionsForRetrieval = true;
+			}
+			this.tryQueuePosForRetrieval(section.pos);
+		}
+	}
+
 	private void startQueuedRetrievalTasks(DhBlockPos2D playerPos)
 	{
+		boolean preview = this.seedPreviewDemand != null;
 		// sort the nodes from nearest to farthest
 		this.sortedMissingPosList.clear();
 		this.sortedMissingPosList.addAll(this.missingGenerationPosSet);
 		this.sortedMissingPosList.sort((posA, posB) ->
 		{
-			int aDist = DhSectionPos.getManhattanBlockDistance(posA, playerPos);
-			int bDist = DhSectionPos.getManhattanBlockDistance(posB, playerPos);
-			return Integer.compare(aDist, bDist);
+			int aDist = preview ? RadiusScope.distanceToSection(posA, playerPos) : DhSectionPos.getManhattanBlockDistance(posA, playerPos);
+			int bDist = preview ? RadiusScope.distanceToSection(posB, playerPos) : DhSectionPos.getManhattanBlockDistance(posB, playerPos);
+			int distanceOrder = Integer.compare(aDist, bDist);
+			return preview && distanceOrder == 0
+				? Byte.compare(DhSectionPos.getDetailLevel(posA), DhSectionPos.getDetailLevel(posB))
+				: distanceOrder;
 		});
 		
 		
@@ -883,7 +994,15 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 				continue;
 			}
 			
-			CompletableFuture<DataSourceRetrievalResult> genFuture = this.fullDataSourceProvider.queuePositionForRetrieval(missingPos);
+			CompletableFuture<DataSourceRetrievalResult> genFuture;
+			synchronized (this.fullDataSourceProvider)
+			{
+				if (!this.isGenerationWanted(missingPos))
+				{
+					continue;
+				}
+				genFuture = RadiusScope.submit(this.fullDataSourceProvider, missingPos, this.fullDataRetrievalQueueThread);
+			}
 			boolean positionQueued = (genFuture != null && !genFuture.isCompletedExceptionally());
 			if (positionQueued)
 			{
@@ -896,7 +1015,10 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 					// requeue so we can try again in the future
 					
 					this.queuedGenerationPosSet.remove(missingPos);
-					this.missingGenerationPosSet.add(missingPos);
+					if (this.isGenerationWanted(missingPos))
+					{
+						this.missingGenerationPosSet.add(missingPos);
+					}
 					return null;
 				});
 				genFuture.thenAccept((DataSourceRetrievalResult result) ->
@@ -932,9 +1054,12 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 			{
 				long missingPos = this.sortedMissingPosList.get(i);
 				
-				// chunk count
-				long sectionWidthInChunks = DhSectionPos.getChunkWidth(missingPos);
-				totalWorldGenChunkCount += (sectionWidthInChunks * sectionWidthInChunks);
+				// Accepted positions are counted separately by the retrieval queue.
+				if (this.missingGenerationPosSet.contains(missingPos))
+				{
+					long sectionWidthInChunks = DhSectionPos.getChunkWidth(missingPos);
+					totalWorldGenChunkCount += (sectionWidthInChunks * sectionWidthInChunks);
+				}
 				
 				// don't let any regeneration happen until
 				// all low-detail LODs have finished generating
@@ -944,13 +1069,13 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 				}
 			}
 			
-			this.fullDataSourceProvider.setCanRegenerate(!highDetailRequestPresent);
+			RadiusScope.allowRegeneration(this.fullDataSourceProvider, !preview && !highDetailRequestPresent, this.fullDataRetrievalQueueThread);
 		}
 		else
 		{
 			// count the LODs that need re-generating
 			
-			if (WorldGenUtil.regenAllowed(this.fullDataSourceProvider))
+			if (!preview && WorldGenUtil.regenAllowed(this.fullDataSourceProvider))
 			{
 				// only query the DB every few seconds
 				// to prevent constant DB reads (we only need this as an estimate
@@ -958,7 +1083,7 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 				long timeSinceLastQuery = System.currentTimeMillis() - this.lastRegenTaskCountQueryMs;
 				if (timeSinceLastQuery > 10_000L)
 				{
-					int maxRegenDistanceInBlocks = WorldGenUtil.getMaxRegenDistanceInBlocks();
+					int maxRegenDistanceInBlocks = RadiusScope.regenerationDistance(this.fullDataSourceProvider);
 					totalWorldGenChunkCount = this.fullDataSourceProvider.repo.getRegenChunkCount(playerPos.x, playerPos.z, maxRegenDistanceInBlocks);
 					this.cachedRegenTaskCount = totalWorldGenChunkCount;
 					
@@ -970,10 +1095,10 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 				}
 			}
 			
-			this.fullDataSourceProvider.setCanRegenerate(true);
+			RadiusScope.allowRegeneration(this.fullDataSourceProvider, !preview, this.fullDataRetrievalQueueThread);
 		}
 		
-		this.fullDataSourceProvider.setEstimatedRemainingRetrievalChunkCount(totalWorldGenChunkCount);
+		RadiusScope.estimate(this.fullDataSourceProvider, totalWorldGenChunkCount, this.fullDataRetrievalQueueThread);
 	}
 	
 	@Override
@@ -1017,7 +1142,7 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 		for (int i = 0; i < missingPosList.size(); i++)
 		{
 			long missingPos = missingPosList.getLong(i);
-			if (!this.queuedGenerationPosSet.contains(missingPos))
+			if (this.isGenerationWanted(missingPos) && !this.queuedGenerationPosSet.contains(missingPos))
 			{
 				this.missingGenerationPosSet.add(missingPos);
 			}
