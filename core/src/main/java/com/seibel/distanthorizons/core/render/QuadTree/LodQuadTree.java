@@ -46,6 +46,7 @@ import com.seibel.distanthorizons.core.sql.dto.BeaconBeamDTO;
 import com.seibel.distanthorizons.core.sql.repo.BeaconBeamRepo;
 import com.seibel.distanthorizons.core.util.LodUtil;
 import com.seibel.distanthorizons.core.util.ThreadUtil;
+import com.seibel.distanthorizons.core.file.fullDatafile.V2.RadiusScope;
 import com.seibel.distanthorizons.core.util.WorldGenUtil;
 import com.seibel.distanthorizons.core.util.objects.quadTree.QuadNode;
 import com.seibel.distanthorizons.core.util.objects.quadTree.QuadTree;
@@ -883,7 +884,7 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 				continue;
 			}
 			
-			CompletableFuture<DataSourceRetrievalResult> genFuture = this.fullDataSourceProvider.queuePositionForRetrieval(missingPos);
+			CompletableFuture<DataSourceRetrievalResult> genFuture = RadiusScope.submit(this.fullDataSourceProvider, missingPos, this.fullDataRetrievalQueueThread);
 			boolean positionQueued = (genFuture != null && !genFuture.isCompletedExceptionally());
 			if (positionQueued)
 			{
@@ -944,7 +945,7 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 				}
 			}
 			
-			this.fullDataSourceProvider.setCanRegenerate(!highDetailRequestPresent);
+			RadiusScope.allowRegeneration(this.fullDataSourceProvider, !highDetailRequestPresent, this.fullDataRetrievalQueueThread);
 		}
 		else
 		{
@@ -958,7 +959,7 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 				long timeSinceLastQuery = System.currentTimeMillis() - this.lastRegenTaskCountQueryMs;
 				if (timeSinceLastQuery > 10_000L)
 				{
-					int maxRegenDistanceInBlocks = WorldGenUtil.getMaxRegenDistanceInBlocks();
+					int maxRegenDistanceInBlocks = RadiusScope.regenerationDistance(this.fullDataSourceProvider);
 					totalWorldGenChunkCount = this.fullDataSourceProvider.repo.getRegenChunkCount(playerPos.x, playerPos.z, maxRegenDistanceInBlocks);
 					this.cachedRegenTaskCount = totalWorldGenChunkCount;
 					
@@ -970,10 +971,10 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 				}
 			}
 			
-			this.fullDataSourceProvider.setCanRegenerate(true);
+			RadiusScope.allowRegeneration(this.fullDataSourceProvider, true, this.fullDataRetrievalQueueThread);
 		}
 		
-		this.fullDataSourceProvider.setEstimatedRemainingRetrievalChunkCount(totalWorldGenChunkCount);
+		RadiusScope.estimate(this.fullDataSourceProvider, totalWorldGenChunkCount, this.fullDataRetrievalQueueThread);
 	}
 	
 	@Override
