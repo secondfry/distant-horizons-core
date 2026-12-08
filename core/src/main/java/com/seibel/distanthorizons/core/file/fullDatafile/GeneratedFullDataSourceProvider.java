@@ -28,7 +28,6 @@ import com.seibel.distanthorizons.core.file.fullDatafile.V2.FullDataSourceProvid
 import com.seibel.distanthorizons.core.util.delayedSaveCache.DelayedDataSourceSaveCache;
 import com.seibel.distanthorizons.core.file.structure.ISaveStructure;
 import com.seibel.distanthorizons.core.generation.queues.IFullDataSourceRetrievalQueue;
-import com.seibel.distanthorizons.core.generation.queues.WorldGenerationQueue;
 import com.seibel.distanthorizons.core.generation.tasks.DataSourceRetrievalResult;
 import com.seibel.distanthorizons.core.generation.tasks.ERetrievalResultState;
 import com.seibel.distanthorizons.core.level.IDhLevel;
@@ -286,9 +285,7 @@ public class GeneratedFullDataSourceProvider extends FullDataSourceProviderV2 im
 		}
 		
 		
-		int waitingLimit = worldGenQueue instanceof WorldGenerationQueue
-			? ((WorldGenerationQueue) worldGenQueue).limitWaitingTaskCount(maxWorldGenQueueCount) : maxWorldGenQueueCount;
-		int availableTaskSlots = waitingLimit - worldGenQueue.getWaitingTaskCount();
+		int availableTaskSlots = maxWorldGenQueueCount - worldGenQueue.getWaitingTaskCount();
 		if (availableTaskSlots == 0)
 		{
 			return false;

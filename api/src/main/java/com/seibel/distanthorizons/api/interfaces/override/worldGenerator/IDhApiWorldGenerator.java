@@ -212,6 +212,12 @@ public interface IDhApiWorldGenerator extends Closeable, IDhApiOverrideable
 	 * @since API 2.0.0
 	 */
 	default EDhApiWorldGeneratorReturnType getReturnType() { return EDhApiWorldGeneratorReturnType.VANILLA_CHUNKS; }
+
+	/**
+	 * Requests preview scheduling in an integrated world for a generator returning LOD data only.
+	 * DH limits requests to sections that can supply the client's current render view.
+	 */
+	default boolean supportsIntegratedPreviewScheduling() { return false; }
 	
 	
 	

@@ -1546,7 +1546,7 @@ public class Config
 			public static ConfigEntry<EDhApiDistantGeneratorMode> chunkGeneratorMode = new ConfigEntry.Builder<EDhApiDistantGeneratorMode>()
 				.setChatCommandName("generation.chunkMode")
 				.setShowEnumOptionFunc(WorldGenerator::supportsChunkMode)
-				.set(usesLegacyChunkGenerator() ? EDhApiDistantGeneratorMode.PRE_EXISTING_ONLY : EDhApiDistantGeneratorMode.FEATURES)
+				.set(EDhApiDistantGeneratorMode.FEATURES)
 				.comment(""
 					+ "How detailed should LODs be generated outside the vanilla render distance? \n"
 					+ "\n"

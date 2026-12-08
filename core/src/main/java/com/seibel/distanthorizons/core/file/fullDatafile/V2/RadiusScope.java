@@ -37,8 +37,9 @@ public final class RadiusScope {
     }
 
     public static boolean isSeedPreviewGenerator(IDhApiWorldGenerator generator) {
-        return generator != null && generator.getClass().getName().equals("seedgen.RwgRoughAddon$Generator")
-                && generator.getReturnType() == EDhApiWorldGeneratorReturnType.API_DATA_SOURCES;
+        return generator != null
+                && generator.getReturnType() == EDhApiWorldGeneratorReturnType.API_DATA_SOURCES
+                && generator.supportsIntegratedPreviewScheduling();
     }
 
     public static int distanceToSection(long pos, DhBlockPos2D playerPos) {
