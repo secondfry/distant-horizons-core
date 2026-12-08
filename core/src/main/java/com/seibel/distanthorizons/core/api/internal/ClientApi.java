@@ -230,8 +230,7 @@ public class ClientApi
 		{
 			LOGGER.info("Client on ClientOnly mode disconnecting.");
 			
-			world.close();
-			SharedApi.setDhWorld(null);
+			SharedApi.clearDhWorld(world);
 		}
 		
 		// remove any waiting items

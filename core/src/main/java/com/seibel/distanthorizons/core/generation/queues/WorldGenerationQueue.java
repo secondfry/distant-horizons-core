@@ -72,6 +72,7 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 	
 	private final IDhApiWorldGenerator generator;
 	private final IDhServerLevel level;
+	private final PriorityTaskPicker.Executor worldGenExecutor;
 	
 	/** contains the positions that need to be generated */
 	private final ConcurrentHashMap<Long, DataSourceRetrievalTask> waitingTaskByPos = new ConcurrentHashMap<>();
@@ -110,6 +111,7 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 		LOGGER.info("Creating world gen queue");
 		this.generator = generator;
 		this.level = level;
+		this.worldGenExecutor = ThreadPoolUtil.getWorldGenExecutor();
 		
 		DEBUG_RENDERER.register(this, Config.Client.Advanced.Debugging.DebugWireframe.showWorldGenQueue);
 		LOGGER.info("Created world gen queue");
@@ -128,11 +130,9 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 	public CompletableFuture<DataSourceRetrievalResult> submitRetrievalTask(long pos, byte requiredDataDetail)
 	{
 		// the generator is shutting down, don't add new tasks
-		if (this.generatorClosingFuture != null)
+		if (this.queueingThread.isShutdown())
 		{
-			CompletableFuture<DataSourceRetrievalResult> future = new CompletableFuture<>();
-			future.completeExceptionally(new CancellationException());
-			return future;
+			return canceledRequest();
 		}
 		
 		// use the existing task if present
@@ -160,17 +160,21 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 		LodUtil.assertTrue(DhSectionPos.getDetailLevel(pos) > requiredDataDetail + LodUtil.CHUNK_DETAIL_LEVEL);
 		
 		final byte finalRequiredDataDetail = requiredDataDetail;
-		DataSourceRetrievalTask queuedTask = this.waitingTaskByPos.compute(pos, (Long newPos, DataSourceRetrievalTask existingTask) -> 
+		synchronized (this)
 		{
-			if (existingTask != null)
+			if (this.queueingThread.isShutdown())
 			{
-				return existingTask;
+				return canceledRequest();
 			}
-			
-			return new DataSourceRetrievalTask(pos, finalRequiredDataDetail);
-		});
-		
-		return queuedTask.future;
+			return this.waitingTaskByPos.computeIfAbsent(pos, key -> new DataSourceRetrievalTask(key, finalRequiredDataDetail)).future;
+		}
+	}
+
+	private static CompletableFuture<DataSourceRetrievalResult> canceledRequest()
+	{
+		CompletableFuture<DataSourceRetrievalResult> future = new CompletableFuture<>();
+		future.cancel(false);
+		return future;
 	}
 	
 	@Override
@@ -255,7 +259,8 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 				
 				// queue generation tasks until the generator is full, or there are no more tasks to generate
 				boolean taskStarted = true;
-				while (!this.isGeneratorBusy()
+				while (!this.queueingThread.isShutdown()
+						&& !this.isGeneratorBusy()
 						&& taskStarted)
 				{
 					taskStarted = this.tryStartNextWorldGenTask(this.generationTargetPos);
@@ -273,8 +278,7 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 	}
 	private boolean isGeneratorBusy()
 	{
-		PriorityTaskPicker.Executor executor = ThreadPoolUtil.getWorldGenExecutor();
-		if (executor == null)
+		if (this.worldGenExecutor == null || this.worldGenExecutor.isShutdown())
 		{
 			// shouldn't happen, but just in case, don't queue more tasks
 			return true;
@@ -325,18 +329,27 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 		}
 		DataSourceRetrievalTask closestTask = closestTaskPair.task;
 		
-		// remove the task we found, we are going to start it and don't want to run it multiple times
-		if (!this.waitingTaskByPos.remove(closestTask.pos, closestTask))
+		boolean canGenerate = this.canGenerateDetailLevel(DhSectionPos.getDetailLevel(closestTask.pos));
+		DataSourceRetrievalTask existingTask = null;
+		synchronized (this)
 		{
-			return true;
+			if (this.queueingThread.isShutdown())
+			{
+				return false;
+			}
+			if (!this.waitingTaskByPos.remove(closestTask.pos, closestTask))
+			{
+				return true;
+			}
+			// Shutdown must be able to see the request throughout the handoff.
+			if (canGenerate)
+			{
+				existingTask = this.inProgressGenTasksByLodPos.putIfAbsent(closestTask.pos, closestTask);
+			}
 		}
-		
-		// do we need to modify this task to generate it?
-		if (this.canGenerateDetailLevel(DhSectionPos.getDetailLevel(closestTask.pos)))
+
+		if (canGenerate)
 		{
-			// detail level is correct for generation, start generation
-				
-			DataSourceRetrievalTask existingTask = this.inProgressGenTasksByLodPos.get(closestTask.pos);
 			if (existingTask == null)
 			{
 				// no task exists for this position, start one
@@ -393,8 +406,23 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 		//	&& worldGenTask.requestDetailLevel <= this.lowestDataDetail,
 		//	"World gen task started that isn't within the range that the generator can create.");
 		
+		if (worldGenTask.future.isCancelled())
+		{
+			this.inProgressGenTasksByLodPos.remove(taskPos, worldGenTask);
+			return;
+		}
 		long generationStartMsTime = System.currentTimeMillis();
-		CompletableFuture<FullDataSourceV2> generationFuture = this.startGenerationEvent(worldGenTask);
+		CompletableFuture<FullDataSourceV2> generationFuture;
+		try
+		{
+			generationFuture = this.startGenerationEvent(worldGenTask);
+		}
+		catch (RuntimeException exception)
+		{
+			this.inProgressGenTasksByLodPos.remove(taskPos, worldGenTask);
+			worldGenTask.future.completeExceptionally(exception);
+			return;
+		}
 		
 		// calculate generation speed
 		generationFuture.thenRun(() -> 
@@ -451,8 +479,6 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 	}
 	private CompletableFuture<FullDataSourceV2> startGenerationEvent(DataSourceRetrievalTask task)
 	{
-		this.inProgressGenTasksByLodPos.put(task.pos, task);
-		
 		DhChunkPos chunkPosMin = new DhChunkPos(new DhBlockPos2D(DhSectionPos.getMinCornerBlockX(task.pos), DhSectionPos.getMinCornerBlockZ(task.pos)));
 		
 		EDhApiDistantGeneratorMode generatorMode = Config.Common.WorldGenerator.chunkGeneratorMode.get();
@@ -490,7 +516,7 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 			task.widthInChunks,
 			task.requestDetailLevel,
 			generatorMode,
-			ThreadPoolUtil.getWorldGenExecutor(),
+			this.worldGenExecutor,
 			(Object[] generatedObjectArray) ->
 			{
 				try
@@ -569,7 +595,7 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 			task.widthInChunks,
 			task.requestDetailLevel,
 			generatorMode,
-			ThreadPoolUtil.getWorldGenExecutor(),
+			this.worldGenExecutor,
 			(DhApiChunk apiChunk) -> { generatedChunks.add(apiChunk); }
 		);
 		
@@ -634,7 +660,7 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 			(byte) (DhSectionPos.getDetailLevel(task.pos) - DhSectionPos.SECTION_MINIMUM_DETAIL_LEVEL),
 			pooledDataSource,
 			generatorMode,
-			ThreadPoolUtil.getWorldGenExecutor(),
+			this.worldGenExecutor,
 			(IDhApiFullDataSource apiDataSource) -> { }
 		);
 		
@@ -758,25 +784,21 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 				genFuture.cancel(alsoInterruptRunning);
 			}
 			
-			inProgressTasksCancelingFutures.add(genFuture.handle((DataSourceRetrievalResult result, Throwable throwable) ->
+			inProgressTasksCancelingFutures.add(genFuture.handle((result, throwable) ->
 			{
 				if (throwable instanceof CompletionException)
 				{
 					throwable = throwable.getCause();
 				}
 				
-				if (!UncheckedInterruptedException.isInterrupt(throwable)
+				if (throwable != null
+					&& !UncheckedInterruptedException.isInterrupt(throwable)
 					&& !(throwable instanceof CancellationException))
 				{
 					LOGGER.error("Error when terminating data generation for pos: ["+DhSectionPos.toString(genTask.pos)+"], error: ["+throwable.getMessage()+"].", throwable);
 				}
 				
-				if (result != null 
-					&& result.dataSource != null)
-				{
-					result.dataSource.close();
-				}
-				
+				// A successful result is owned by the retrieval consumer.
 				return null;
 			}));
 		});
@@ -800,6 +822,7 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 		// The executor serves every dimension. Only cancel requests owned by this queue.
 		this.inProgressGenTasksByLodPos.values().forEach((inProgressWorldGenTaskGroup) -> inProgressWorldGenTaskGroup.future.cancel(true));
 		this.waitingTaskByPos.values().forEach((worldGenTask) -> worldGenTask.future.cancel(true));
+		this.waitingTaskByPos.clear();
 		
 		
 		this.generator.close();

@@ -51,6 +51,7 @@ import java.io.IOException;
 import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
@@ -316,17 +317,17 @@ public class GeneratedFullDataSourceProvider extends FullDataSourceProviderV2 im
 			return null;
 		}
 		
-		CompletableFuture<DataSourceRetrievalResult> worldGenFuture = this.queuedRetrievalFutureByPos.compute(genPos, (newGenPos, existingFuture) -> 
+		AtomicBoolean submitted = new AtomicBoolean();
+		CompletableFuture<DataSourceRetrievalResult> worldGenFuture = this.queuedRetrievalFutureByPos.computeIfAbsent(genPos, newGenPos ->
 		{
-			if (existingFuture != null)
-			{
-				return existingFuture;
-			}
-			
-			CompletableFuture<DataSourceRetrievalResult> newFuture = worldGenQueue.submitRetrievalTask(newGenPos, (byte) (DhSectionPos.getDetailLevel(newGenPos) - DhSectionPos.SECTION_MINIMUM_DETAIL_LEVEL));
-			newFuture.whenComplete((result, throwable) -> this.onWorldGenTaskComplete(genPos, result, throwable));
-			return newFuture;
+			submitted.set(true);
+			return worldGenQueue.submitRetrievalTask(newGenPos, (byte) (DhSectionPos.getDetailLevel(newGenPos) - DhSectionPos.SECTION_MINIMUM_DETAIL_LEVEL));
 		});
+		// A closing queue can return an already canceled future. Publish it before the callback removes it.
+		if (submitted.get())
+		{
+			worldGenFuture.whenComplete((result, throwable) -> this.onWorldGenTaskComplete(genPos, result, throwable));
+		}
 		return worldGenFuture;
 	}
 	

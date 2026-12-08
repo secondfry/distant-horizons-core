@@ -68,8 +68,7 @@ public class ServerApi
 		AbstractDhWorld dhWorld = SharedApi.getAbstractDhWorld();
 		if (dhWorld != null)
 		{
-			dhWorld.close();
-			SharedApi.setDhWorld(null);
+			SharedApi.clearDhWorld(dhWorld);
 		}
 	}
 	

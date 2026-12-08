@@ -74,7 +74,7 @@ public class SharedApi
 	
 	
 	@Nullable
-	private static AbstractDhWorld currentWorld;
+	private static volatile AbstractDhWorld currentWorld;
 	private static final Object worldLockObject = new Object();
 	
 	
@@ -95,7 +95,11 @@ public class SharedApi
 	//===============//
 	//region world methods
 	
-	public static EWorldEnvironment getEnvironment() { return (currentWorld == null) ? null : currentWorld.environment; }
+	public static EWorldEnvironment getEnvironment()
+	{
+		AbstractDhWorld world = currentWorld;
+		return world == null ? null : world.environment;
+	}
 	
 	public static void setDhWorld(AbstractDhWorld newWorld)
 	{
@@ -157,16 +161,36 @@ public class SharedApi
 		}
 	}
 	
+
+	static void clearDhWorld(AbstractDhWorld expectedWorld)
+	{
+		synchronized (worldLockObject)
+		{
+			if (currentWorld == expectedWorld)
+			{
+				setDhWorld(null);
+			}
+		}
+	}
+
 	@Nullable
 	public static AbstractDhWorld getAbstractDhWorld() { return currentWorld; }
 	
 	/** returns null if the {@link SharedApi#currentWorld} isn't a {@link DhClientWorld} or {@link DhClientServerWorld} */
 	@Nullable
-	public static IDhClientWorld tryGetDhClientWorld() { return (currentWorld instanceof IDhClientWorld) ? (IDhClientWorld) currentWorld : null; }
+	public static IDhClientWorld tryGetDhClientWorld()
+	{
+		AbstractDhWorld world = currentWorld;
+		return world instanceof IDhClientWorld ? (IDhClientWorld) world : null;
+	}
 	
 	/** returns null if the {@link SharedApi#currentWorld} isn't a {@link DhServerWorld} or {@link DhClientServerWorld} */
 	@Nullable
-	public static IDhServerWorld tryGetDhServerWorld() { return (currentWorld instanceof IDhServerWorld) ? (IDhServerWorld) currentWorld : null; }
+	public static IDhServerWorld tryGetDhServerWorld()
+	{
+		AbstractDhWorld world = currentWorld;
+		return world instanceof IDhServerWorld ? (IDhServerWorld) world : null;
+	}
 	
 	//endregion
 	
