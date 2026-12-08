@@ -5,6 +5,8 @@ import com.seibel.distanthorizons.api.interfaces.override.worldGenerator.IDhApiW
 import com.seibel.distanthorizons.core.config.Config;
 import com.seibel.distanthorizons.core.generation.tasks.DataSourceRetrievalResult;
 import com.seibel.distanthorizons.core.level.ClientLevelModule.ClientRenderState;
+import com.seibel.distanthorizons.core.level.DhClientServerLevel;
+import com.seibel.distanthorizons.core.level.IDhLevel;
 import com.seibel.distanthorizons.core.pos.DhSectionPos;
 import com.seibel.distanthorizons.core.pos.blockPos.DhBlockPos2D;
 import com.seibel.distanthorizons.core.util.LodUtil;
@@ -26,7 +28,26 @@ public final class RadiusScope {
     private static boolean isSeedPreview(FullDataSourceProviderV2 provider) {
         if (provider.getGeneratorPlan() != EDhApiGeneratorPlan.CHUNKS_ONLY) return false;
         IDhApiWorldGenerator generator = WorldGeneratorInjector.INSTANCE.get(provider.levelWrapper);
+        return isSeedPreviewGenerator(generator);
+    }
+
+    public static boolean usesClientDemand(FullDataSourceProviderV2 provider, IDhLevel level) {
+        return level instanceof DhClientServerLevel && isSeedPreview(provider);
+    }
+
+    public static boolean isSeedPreviewGenerator(IDhApiWorldGenerator generator) {
         return generator != null && generator.getClass().getName().equals("seedgen.RwgRoughAddon$Generator");
+    }
+
+    public static int distanceToSection(long pos, DhBlockPos2D playerPos) {
+        return Math.max(0, DhSectionPos.getChebyshevSignedBlockDistance(pos, playerPos));
+    }
+
+    public static boolean intersectsView(long pos, DhBlockPos2D center, long radius) {
+        long x = DhSectionPos.getMinCornerBlockX(pos), z = DhSectionPos.getMinCornerBlockZ(pos);
+        long width = DhSectionPos.getBlockWidth(pos);
+        return x + width > center.x - radius && x < center.x + radius
+                && z + width > center.z - radius && z < center.z + radius;
     }
 
     public static void afterResize(FullDataSourceProviderV2 provider, ClientRenderState oldState) {
@@ -35,12 +56,7 @@ public final class RadiusScope {
         DhBlockPos2D center = oldState.quadtree.getCenterBlockPos();
         long radius = diameter / 2;
         synchronized (provider) {
-            provider.removeRetrievalRequestIf(pos -> {
-                long x = DhSectionPos.getMinCornerBlockX(pos), z = DhSectionPos.getMinCornerBlockZ(pos);
-                long width = DhSectionPos.getBlockWidth(pos);
-                return x + width <= center.x - radius || x >= center.x + radius
-                        || z + width <= center.z - radius || z >= center.z + radius;
-            });
+            provider.removeRetrievalRequestIf(pos -> !intersectsView(pos, center, radius));
             provider.setEstimatedRemainingRetrievalChunkCount(0);
         }
     }

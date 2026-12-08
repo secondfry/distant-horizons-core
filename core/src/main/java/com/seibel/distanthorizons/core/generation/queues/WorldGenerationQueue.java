@@ -33,6 +33,8 @@ import com.seibel.distanthorizons.core.generation.DhLightingEngine;
 import com.seibel.distanthorizons.core.generation.tasks.DataSourceRetrievalResult;
 import com.seibel.distanthorizons.core.generation.tasks.DataSourceRetrievalTask;
 import com.seibel.distanthorizons.core.level.IDhServerLevel;
+import com.seibel.distanthorizons.core.level.DhClientServerLevel;
+import com.seibel.distanthorizons.core.file.fullDatafile.V2.RadiusScope;
 import com.seibel.distanthorizons.core.logging.DhLoggerBuilder;
 import com.seibel.distanthorizons.core.pos.blockPos.DhBlockPos2D;
 import com.seibel.distanthorizons.core.pos.DhChunkPos;
@@ -88,7 +90,7 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 	 */
 	private final ExecutorService queueingThread = ThreadUtil.makeSingleThreadPool("World Gen Queue");
 	private boolean generationQueueRunning = false;
-	private DhBlockPos2D generationTargetPos = DhBlockPos2D.ZERO;
+	private volatile DhBlockPos2D generationTargetPos = DhBlockPos2D.ZERO;
 		
 	/** just used for rendering to the F3 menu */
 	private long estimatedRemainingChunkCount = 0;
@@ -294,18 +296,24 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 		
 		
 		// find the closest task
+		boolean prioritizeNearby = this.level instanceof DhClientServerLevel && RadiusScope.isSeedPreviewGenerator(this.generator);
 		TaskDistancePair closestTaskPair = this.waitingTaskByPos.reduceEntries(1024,
 			// get the target distance for each task
 			(Map.Entry<Long, DataSourceRetrievalTask> entry) ->
 			{ 
 				DataSourceRetrievalTask task = entry.getValue();
-				int distance = DhSectionPos.getCenterBlockPos(task.pos).chebyshevDist(targetPos);
-				distance /= DhSectionPos.getDetailLevel(task.pos); // generate low detail LODs first 
-				return new TaskDistancePair(entry.getValue(), distance);
+				int distance = prioritizeNearby ? RadiusScope.distanceToSection(task.pos, targetPos)
+					: DhSectionPos.getCenterBlockPos(task.pos).chebyshevDist(targetPos) / DhSectionPos.getDetailLevel(task.pos);
+				return new TaskDistancePair(task, distance);
 			},
 			// find the closest task
 			(TaskDistancePair aTaskPair, TaskDistancePair bTaskPair) ->
 			{
+				if (prioritizeNearby && aTaskPair.dist == bTaskPair.dist)
+				{
+					return DhSectionPos.getDetailLevel(aTaskPair.task.pos) < DhSectionPos.getDetailLevel(bTaskPair.task.pos)
+						? aTaskPair : bTaskPair;
+				}
 				return (aTaskPair.dist < bTaskPair.dist) ? aTaskPair : bTaskPair;
 			});
 		
@@ -317,7 +325,10 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 		DataSourceRetrievalTask closestTask = closestTaskPair.task;
 		
 		// remove the task we found, we are going to start it and don't want to run it multiple times
-		this.waitingTaskByPos.remove(closestTask.pos, closestTask);
+		if (!this.waitingTaskByPos.remove(closestTask.pos, closestTask))
+		{
+			return true;
+		}
 		
 		// do we need to modify this task to generate it?
 		if (this.canGenerateDetailLevel(DhSectionPos.getDetailLevel(closestTask.pos)))
