@@ -933,9 +933,12 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 			{
 				long missingPos = this.sortedMissingPosList.get(i);
 				
-				// chunk count
-				long sectionWidthInChunks = DhSectionPos.getChunkWidth(missingPos);
-				totalWorldGenChunkCount += (sectionWidthInChunks * sectionWidthInChunks);
+				// Accepted positions are counted separately by the retrieval queue.
+				if (this.missingGenerationPosSet.contains(missingPos))
+				{
+					long sectionWidthInChunks = DhSectionPos.getChunkWidth(missingPos);
+					totalWorldGenChunkCount += (sectionWidthInChunks * sectionWidthInChunks);
+				}
 				
 				// don't let any regeneration happen until
 				// all low-detail LODs have finished generating

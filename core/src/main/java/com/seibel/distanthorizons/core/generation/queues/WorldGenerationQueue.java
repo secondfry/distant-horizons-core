@@ -653,7 +653,8 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 	@Override public byte lowestDataDetail() { return this.generator.getLargestDataDetailLevel(); }
 	@Override public byte highestDataDetail() { return this.generator.getSmallestDataDetailLevel(); }
 	
-	@Override public String getRetrievalTypeName() { return "generating chunks"; }
+	@Override public boolean isGeneratingLods() { return this.generator.getReturnType() == EDhApiWorldGeneratorReturnType.API_DATA_SOURCES; }
+	@Override public String getRetrievalTypeName() { return this.isGeneratingLods() ? "generating LODs" : "generating chunks"; }
 	
 	@Override public long getRetrievalEstimatedRemainingChunkCount() { return this.estimatedRemainingChunkCount; }
 	@Override public void setRetrievalEstimatedRemainingChunkCount(long newEstimate) { this.estimatedRemainingChunkCount = newEstimate; }
