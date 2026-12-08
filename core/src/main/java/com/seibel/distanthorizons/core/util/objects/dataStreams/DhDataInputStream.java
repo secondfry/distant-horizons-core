@@ -62,7 +62,7 @@ public class DhDataInputStream extends DataInputStream
 		if (compressionMode == EDhApiDataCompressionMode.Z_STD_BLOCK)
 		{
 			ByteArrayList pooledByteArrayList = PooledZstdDecompressor.decompressFrame(byteArray, checkout);
-			byteArrayInputStream = new ByteArrayInputStream(pooledByteArrayList.elements(), 0, pooledByteArrayList.size());
+			byteArrayInputStream = new DecompressedBlockInputStream(pooledByteArrayList.elements(), pooledByteArrayList.size());
 		}
 		else
 		{
@@ -75,6 +75,22 @@ public class DhDataInputStream extends DataInputStream
 	{ 
 		super(warpStream(stream, compressionMode)); 
 	}
+
+	private static final class DecompressedBlockInputStream extends ByteArrayInputStream
+	{
+		private DecompressedBlockInputStream(byte[] bytes, int size)
+		{
+			super(bytes, 0, size);
+		}
+
+		// Each decoder owns its stream, so reading terrain varints needs no per-byte monitor.
+		@Override
+		public int read()
+		{
+			return this.pos < this.count ? this.buf[this.pos++] & 0xFF : -1;
+		}
+	}
+
 	@SuppressWarnings("deprecation")
 	private static InputStream warpStream(ByteArrayInputStream stream, EDhApiDataCompressionMode compressionMode) throws IOException
 	{
