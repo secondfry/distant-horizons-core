@@ -1,6 +1,7 @@
 package com.seibel.distanthorizons.core.file.fullDatafile.V2;
 
 import com.seibel.distanthorizons.api.enums.worldGeneration.EDhApiGeneratorPlan;
+import com.seibel.distanthorizons.api.enums.worldGeneration.EDhApiWorldGeneratorReturnType;
 import com.seibel.distanthorizons.api.interfaces.override.worldGenerator.IDhApiWorldGenerator;
 import com.seibel.distanthorizons.core.config.Config;
 import com.seibel.distanthorizons.core.generation.tasks.DataSourceRetrievalResult;
@@ -36,7 +37,8 @@ public final class RadiusScope {
     }
 
     public static boolean isSeedPreviewGenerator(IDhApiWorldGenerator generator) {
-        return generator != null && generator.getClass().getName().equals("seedgen.RwgRoughAddon$Generator");
+        return generator != null && generator.getClass().getName().equals("seedgen.RwgRoughAddon$Generator")
+                && generator.getReturnType() == EDhApiWorldGeneratorReturnType.API_DATA_SOURCES;
     }
 
     public static int distanceToSection(long pos, DhBlockPos2D playerPos) {

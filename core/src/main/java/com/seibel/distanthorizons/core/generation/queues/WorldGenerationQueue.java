@@ -33,6 +33,7 @@ import com.seibel.distanthorizons.core.generation.DhLightingEngine;
 import com.seibel.distanthorizons.core.generation.tasks.DataSourceRetrievalResult;
 import com.seibel.distanthorizons.core.generation.tasks.DataSourceRetrievalTask;
 import com.seibel.distanthorizons.core.level.IDhServerLevel;
+import com.seibel.distanthorizons.core.level.ClientLevelModule;
 import com.seibel.distanthorizons.core.level.DhClientServerLevel;
 import com.seibel.distanthorizons.core.file.fullDatafile.V2.RadiusScope;
 import com.seibel.distanthorizons.core.logging.DhLoggerBuilder;
@@ -72,6 +73,7 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 	
 	private final IDhApiWorldGenerator generator;
 	private final IDhServerLevel level;
+	private final boolean integratedSeedPreview;
 	
 	/** contains the positions that need to be generated */
 	private final ConcurrentHashMap<Long, DataSourceRetrievalTask> waitingTaskByPos = new ConcurrentHashMap<>();
@@ -89,7 +91,7 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 	 * and doesn't generally come up in normal gameplay.
 	 */
 	private final ExecutorService queueingThread = ThreadUtil.makeSingleThreadPool("World Gen Queue");
-	private boolean generationQueueRunning = false;
+	private volatile boolean generationQueueRunning = false;
 	private volatile DhBlockPos2D generationTargetPos = DhBlockPos2D.ZERO;
 		
 	/** just used for rendering to the F3 menu */
@@ -110,6 +112,8 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 		LOGGER.info("Creating world gen queue");
 		this.generator = generator;
 		this.level = level;
+		this.integratedSeedPreview = level instanceof DhClientServerLevel
+			&& RadiusScope.isSeedPreviewGenerator(generator);
 		
 		DEBUG_RENDERER.register(this, Config.Client.Advanced.Debugging.DebugWireframe.showWorldGenQueue);
 		LOGGER.info("Created world gen queue");
@@ -281,6 +285,11 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 		
 		// queue more tasks if any of the threads are available
 		int worldGenThreadCount = Math.max(Config.Common.MultiThreading.numberOfThreads.get(), 1);
+		if (this.integratedSeedPreview)
+		{
+			// SeedGen 0.9 has two terrain workers. Extra jobs block shared DH threads waiting for them.
+			return this.inProgressGenTasksByLodPos.size() >= Math.min(2, worldGenThreadCount);
+		}
 		return this.inProgressGenTasksByLodPos.size() > worldGenThreadCount;
 	}
 	/**
@@ -296,20 +305,29 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 		
 		
 		// find the closest task
-		boolean prioritizeNearby = this.level instanceof DhClientServerLevel && RadiusScope.isSeedPreviewGenerator(this.generator);
+		SeedPreviewLookahead lookahead = null;
+		if (this.integratedSeedPreview)
+		{
+			ClientLevelModule.ClientRenderState renderState = ((DhClientServerLevel) this.level).clientside.ClientRenderStateRef.get();
+			if (renderState != null)
+			{
+				lookahead = renderState.quadtree.getSeedPreviewLookahead(targetPos);
+			}
+		}
+		final SeedPreviewLookahead priority = lookahead;
 		TaskDistancePair closestTaskPair = this.waitingTaskByPos.reduceEntries(1024,
 			// get the target distance for each task
 			(Map.Entry<Long, DataSourceRetrievalTask> entry) ->
 			{ 
 				DataSourceRetrievalTask task = entry.getValue();
-				int distance = prioritizeNearby ? RadiusScope.distanceToSection(task.pos, targetPos)
+				int distance = this.integratedSeedPreview ? SeedPreviewLookahead.priorityDistance(task.pos, targetPos, priority)
 					: DhSectionPos.getCenterBlockPos(task.pos).chebyshevDist(targetPos) / DhSectionPos.getDetailLevel(task.pos);
 				return new TaskDistancePair(task, distance);
 			},
 			// find the closest task
 			(TaskDistancePair aTaskPair, TaskDistancePair bTaskPair) ->
 			{
-				if (prioritizeNearby && aTaskPair.dist == bTaskPair.dist)
+				if (this.integratedSeedPreview && aTaskPair.dist == bTaskPair.dist)
 				{
 					return DhSectionPos.getDetailLevel(aTaskPair.task.pos) < DhSectionPos.getDetailLevel(bTaskPair.task.pos)
 						? aTaskPair : bTaskPair;
@@ -658,6 +676,12 @@ public class WorldGenerationQueue implements IFullDataSourceRetrievalQueue, IDeb
 	//===================//
 	//region getters/setters
 	
+	/** A small backlog leaves room to admit work after a heading change. */
+	public int limitWaitingTaskCount(int configuredLimit)
+	{
+		return this.integratedSeedPreview ? Math.min(configuredLimit, 4) : configuredLimit;
+	}
+
 	@Override public int getWaitingTaskCount() { return this.waitingTaskByPos.size(); }
 	@Override public int getInProgressTaskCount() { return this.inProgressGenTasksByLodPos.size(); }
 	

@@ -29,6 +29,7 @@ import com.seibel.distanthorizons.core.dependencyInjection.SingletonInjector;
 import com.seibel.distanthorizons.core.enums.EDhDirection;
 import com.seibel.distanthorizons.core.file.fullDatafile.V2.FullDataSourceProviderV2;
 import com.seibel.distanthorizons.core.file.fullDatafile.V2.FullDataUpdatePropagatorV2;
+import com.seibel.distanthorizons.core.generation.queues.SeedPreviewLookahead;
 import com.seibel.distanthorizons.core.generation.tasks.DataSourceRetrievalResult;
 import com.seibel.distanthorizons.core.generation.tasks.ERetrievalResultState;
 import com.seibel.distanthorizons.core.level.IDhClientLevel;
@@ -100,7 +101,12 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 	
 	private final AtomicBoolean requeueAllRetrievalTasksRef = new AtomicBoolean(false);
 	private final AtomicBoolean queueThreadRunningRef = new AtomicBoolean(false);
-	private volatile Map<Long, LodRenderSection> seedPreviewDemand;
+	private static final int MAX_LOOKAHEAD_SECTIONS = 24;
+	private volatile SeedPreviewDemand seedPreviewDemand;
+	private final Set<Long> checkedLookaheadSections = new HashSet<>();
+	private volatile SeedPreviewLookahead seedPreviewLookahead;
+	private DhBlockPos2D lastSeedPreviewSample;
+	private long lastSeedPreviewSampleMs;
 	private volatile DhBlockPos2D seedPreviewTargetPos = DhBlockPos2D.ZERO;
 	
 	
@@ -344,6 +350,10 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 		
 		if (this.requeueAllRetrievalTasksRef.getAndSet(false))
 		{
+			synchronized (this.fullDataSourceProvider)
+			{
+				this.checkedLookaheadSections.clear();
+			}
 			Iterator<QuadNode<LodRenderSection>> nodeIterator = this.nodeIterator();
 			while (nodeIterator.hasNext())
 			{
@@ -360,9 +370,16 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 		if (previewLeaves != null)
 		{
 			this.seedPreviewTargetPos = playerPos;
+			this.updateSeedPreviewLookahead(playerPos);
 			previewLeaves.keySet().removeIf(pos -> !RadiusScope.intersectsView(pos, playerPos, this.blockRenderDistanceDiameter / 2));
+			this.updateSeedPreviewDemand(new SeedPreviewDemand(previewLeaves, this.lookaheadSections(previewLeaves, playerPos)));
 		}
-		this.updateSeedPreviewDemand(previewLeaves);
+		else
+		{
+			this.seedPreviewLookahead = null;
+			this.lastSeedPreviewSample = null;
+			this.updateSeedPreviewDemand(null);
+		}
 
 		// reloading is for sections that have been loaded once already
 		this.reloadQueuedSections();
@@ -485,8 +502,8 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 		
 		// queue full data retrieval (world gen) requests if needed
 		if (threadPoolCanAcceptWorldGenTasks()
-			&& this.fullDataSourceProvider.canQueueRetrievalNow()
-			&& !this.queueThreadRunningRef.get())
+			&& !this.queueThreadRunningRef.get()
+			&& this.fullDataSourceProvider.canQueueRetrievalNow())
 		{
 			this.queueThreadRunningRef.set(true); // don't run multiple threads at once
 			
@@ -502,7 +519,7 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 				{
 					if (previewLeaves != null)
 					{
-						this.findMissingPreviewSections(previewLeaves, playerPos);
+						this.findMissingPreviewSections();
 					}
 					for (int i = 0; worldGenNodes != null && i < worldGenNodes.size(); i++)
 					{
@@ -874,54 +891,144 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 	//=================================//
 	//region world gen
 	
-	private void updateSeedPreviewDemand(@Nullable Map<Long, LodRenderSection> leaves)
+	private void updateSeedPreviewLookahead(DhBlockPos2D playerPos)
 	{
-		Map<Long, LodRenderSection> previous = this.seedPreviewDemand;
-		if (Objects.equals(leaves, previous))
+		long nowMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
+		if (this.lastSeedPreviewSample == null || nowMs - this.lastSeedPreviewSampleMs >= SeedPreviewLookahead.SAMPLE_INTERVAL_MS)
+		{
+			double firstCoarseningDistance = this.detailDropOffDistanceUnit * Math.exp(this.detailDropOffLogBase * (this.maxLeafRenderDetailLevel + 1));
+			this.seedPreviewLookahead = SeedPreviewLookahead.sample(
+				this.lastSeedPreviewSample, this.lastSeedPreviewSampleMs, playerPos, nowMs, firstCoarseningDistance);
+			this.lastSeedPreviewSample = playerPos;
+			this.lastSeedPreviewSampleMs = nowMs;
+		}
+	}
+
+	@Nullable
+	public SeedPreviewLookahead getSeedPreviewLookahead(DhBlockPos2D playerPos)
+	{
+		SeedPreviewLookahead lookahead = this.seedPreviewLookahead;
+		return lookahead != null && lookahead.isCurrent(playerPos, TimeUnit.NANOSECONDS.toMillis(System.nanoTime())) ? lookahead : null;
+	}
+
+	private Set<Long> lookaheadSections(Map<Long, LodRenderSection> leaves, DhBlockPos2D playerPos)
+	{
+		SeedPreviewLookahead lookahead = this.getSeedPreviewLookahead(playerPos);
+		if (lookahead == null)
+		{
+			return Collections.emptySet();
+		}
+		ArrayList<Long> candidates = new ArrayList<>();
+		for (long parent : leaves.keySet())
+		{
+			byte detail = DhSectionPos.getDetailLevel(parent);
+			if (detail <= DhSectionPos.SECTION_MINIMUM_DETAIL_LEVEL + this.maxLeafRenderDetailLevel
+				|| !lookahead.intersectsCorridor(parent))
+			{
+				continue;
+			}
+			DhSectionPos.forEachChild(parent, child ->
+			{
+				// Test the normal quality curve at the projected position without changing the render tree.
+				double distance = lookahead.ahead().dist(DhSectionPos.getCenterBlockPosX(child), DhSectionPos.getCenterBlockPosZ(child));
+				if (detail > DhSectionPos.SECTION_MINIMUM_DETAIL_LEVEL + this.calcDetailLevelFromDistance(distance)
+					&& lookahead.intersectsCorridor(child) && this.isSectionPosInBounds(child)
+					&& RadiusScope.intersectsView(child, playerPos, this.blockRenderDistanceDiameter / 2))
+				{
+					candidates.add(child);
+				}
+			});
+		}
+		candidates.sort((left, right) ->
+		{
+			int order = SeedPreviewLookahead.compare(left, right, playerPos, lookahead);
+			return order != 0 ? order : Long.compare(left, right);
+		});
+		return new HashSet<>(candidates.subList(0, Math.min(candidates.size(), MAX_LOOKAHEAD_SECTIONS)));
+	}
+
+	private void updateSeedPreviewDemand(@Nullable SeedPreviewDemand demand)
+	{
+		SeedPreviewDemand previous = this.seedPreviewDemand;
+		if (demand == previous || demand != null && previous != null
+			&& demand.leaves.equals(previous.leaves) && demand.lookahead.equals(previous.lookahead))
 		{
 			return;
 		}
 		synchronized (this.fullDataSourceProvider)
 		{
-			this.seedPreviewDemand = leaves;
-			if (leaves == null)
+			this.seedPreviewDemand = demand;
+			if (demand == null)
 			{
+				this.checkedLookaheadSections.clear();
 				return;
 			}
 			if (previous != null)
 			{
-				previous.forEach((pos, section) ->
+				previous.leaves.forEach((pos, section) ->
 				{
-					if (leaves.get(pos) != section)
+					if (demand.leaves.get(pos) != section)
 					{
 						section.queuedMissingSectionsForRetrieval = false;
 					}
 				});
 			}
-			this.fullDataSourceProvider.removeRetrievalRequestIf(pos -> !leaves.containsKey(pos));
-			this.missingGenerationPosSet.removeIf(pos -> !leaves.containsKey(pos));
+			this.checkedLookaheadSections.retainAll(demand.lookahead);
+			this.fullDataSourceProvider.removeRetrievalRequestIf(pos -> !demand.contains(pos));
+			this.missingGenerationPosSet.removeIf(pos -> !demand.contains(pos));
 		}
+	}
+
+	private static final class SeedPreviewDemand
+	{
+		private final Map<Long, LodRenderSection> leaves;
+		private final Set<Long> lookahead;
+
+		private SeedPreviewDemand(Map<Long, LodRenderSection> leaves, Set<Long> lookahead)
+		{
+			this.leaves = leaves;
+			this.lookahead = lookahead;
+		}
+
+		private boolean contains(long pos) { return this.leaves.containsKey(pos) || this.lookahead.contains(pos); }
 	}
 
 	private boolean isGenerationWanted(long pos)
 	{
-		Map<Long, LodRenderSection> demand = this.seedPreviewDemand;
-		return demand == null || demand.containsKey(pos);
+		SeedPreviewDemand demand = this.seedPreviewDemand;
+		return demand == null || demand.contains(pos);
 	}
 
-	private void findMissingPreviewSections(Map<Long, LodRenderSection> leaves, DhBlockPos2D playerPos)
+	private void findMissingPreviewSections()
 	{
-		ArrayList<LodRenderSection> sections = new ArrayList<>();
-		for (LodRenderSection section : leaves.values())
+		SeedPreviewDemand demand = this.seedPreviewDemand;
+		if (demand == null)
+		{
+			return;
+		}
+		ArrayList<Long> sections = new ArrayList<>();
+		demand.leaves.forEach((pos, section) ->
 		{
 			if (!section.queuedMissingSectionsForRetrieval)
 			{
-				sections.add(section);
+				sections.add(pos);
+			}
+		});
+		synchronized (this.fullDataSourceProvider)
+		{
+			for (long pos : demand.lookahead)
+			{
+				if (!this.checkedLookaheadSections.contains(pos))
+				{
+					sections.add(pos);
+				}
 			}
 		}
-		sections.sort(Comparator.comparingInt(section -> RadiusScope.distanceToSection(section.pos, playerPos)));
+		DhBlockPos2D playerPos = this.seedPreviewTargetPos;
+		SeedPreviewLookahead lookahead = this.getSeedPreviewLookahead(playerPos);
+		sections.sort((left, right) -> SeedPreviewLookahead.compare(left, right, playerPos, lookahead));
 		int limit = GeneratedFullDataSourceProvider.getMaxRetrievalQueueCount();
-		for (LodRenderSection section : sections)
+		for (long pos : sections)
 		{
 			if (this.missingGenerationPosSet.size() >= limit)
 			{
@@ -929,31 +1036,40 @@ public class LodQuadTree extends QuadTree<LodRenderSection> implements IDebugRen
 			}
 			synchronized (this.fullDataSourceProvider)
 			{
-				Map<Long, LodRenderSection> current = this.seedPreviewDemand;
-				if (current == null || current.get(section.pos) != section || section.queuedMissingSectionsForRetrieval)
+				SeedPreviewDemand current = this.seedPreviewDemand;
+				if (current == null || !current.contains(pos))
 				{
 					continue;
 				}
-				section.queuedMissingSectionsForRetrieval = true;
+				LodRenderSection section = current.leaves.get(pos);
+				if (section != null)
+				{
+					if (section.queuedMissingSectionsForRetrieval)
+					{
+						continue;
+					}
+					section.queuedMissingSectionsForRetrieval = true;
+				}
+				else if (!this.checkedLookaheadSections.add(pos))
+				{
+					continue;
+				}
 			}
-			this.tryQueuePosForRetrieval(section.pos);
+			this.tryQueuePosForRetrieval(pos);
 		}
 	}
 
 	private void startQueuedRetrievalTasks(DhBlockPos2D playerPos)
 	{
 		boolean preview = this.seedPreviewDemand != null;
+		SeedPreviewLookahead lookahead = preview ? this.getSeedPreviewLookahead(playerPos) : null;
 		// sort the nodes from nearest to farthest
 		this.sortedMissingPosList.clear();
 		this.sortedMissingPosList.addAll(this.missingGenerationPosSet);
 		this.sortedMissingPosList.sort((posA, posB) ->
 		{
-			int aDist = preview ? RadiusScope.distanceToSection(posA, playerPos) : DhSectionPos.getManhattanBlockDistance(posA, playerPos);
-			int bDist = preview ? RadiusScope.distanceToSection(posB, playerPos) : DhSectionPos.getManhattanBlockDistance(posB, playerPos);
-			int distanceOrder = Integer.compare(aDist, bDist);
-			return preview && distanceOrder == 0
-				? Byte.compare(DhSectionPos.getDetailLevel(posA), DhSectionPos.getDetailLevel(posB))
-				: distanceOrder;
+			return preview ? SeedPreviewLookahead.compare(posA, posB, playerPos, lookahead)
+				: Integer.compare(DhSectionPos.getManhattanBlockDistance(posA, playerPos), DhSectionPos.getManhattanBlockDistance(posB, playerPos));
 		});
 		
 		
