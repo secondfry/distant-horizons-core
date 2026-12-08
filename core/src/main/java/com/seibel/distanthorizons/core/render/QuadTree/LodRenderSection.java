@@ -197,17 +197,16 @@ public class LodRenderSection implements IDebugRenderable, AutoCloseable
 						// create CPU vertex buffers
 						int sectionBlockWidth = DhSectionPos.getBlockWidth(this.pos);
 						ArrayList<ArrayList<BufferQuadGroup>> opaqueQuadGroupsByBuffer = new ArrayList<>();
-						ArrayList<ArrayList<BufferQuadGroup>> transparentQuadGroupsByBuffer = new ArrayList<>();
 						ArrayList<ArrayList<BufferQuadGroup>> withoutSsaoQuadGroupsByBuffer = new ArrayList<>();
 						ArrayList<ByteBuffer> opaqueBuffers = lodQuadBuilder.makeOpaqueVertexBuffers(opaqueCheckout, sectionBlockWidth, opaqueQuadGroupsByBuffer);
-						ArrayList<ByteBuffer> transparentBuffers = lodQuadBuilder.makeTransparentVertexBuffers(transparentCheckout, sectionBlockWidth, transparentQuadGroupsByBuffer);
+						ArrayList<ByteBuffer> transparentBuffers = lodQuadBuilder.makeTransparentVertexBuffers(transparentCheckout);
 						ArrayList<ByteBuffer> withoutSsaoBuffers = lodQuadBuilder.makeWithoutSsaoVertexBuffers(withoutSsaoCheckout, sectionBlockWidth, withoutSsaoQuadGroupsByBuffer);
 						
 						// uploading will primarily happen on the render thread
 						this.uploadToGpuAsync(
 							future,
 							opaqueBuffers, opaqueQuadGroupsByBuffer,
-							transparentBuffers, transparentQuadGroupsByBuffer,
+							transparentBuffers,
 							withoutSsaoBuffers, withoutSsaoQuadGroupsByBuffer,
 							lodQuadBuilder.getVertexFormat())
 							// Join is used to prevent queuing up potentially thousands of
@@ -403,7 +402,6 @@ public class LodRenderSection implements IDebugRenderable, AutoCloseable
 		ArrayList<ByteBuffer> opaqueBuffers,
 		ArrayList<ArrayList<BufferQuadGroup>> opaqueQuadGroupsByBuffer,
 		ArrayList<ByteBuffer> transparentBuffers,
-		ArrayList<ArrayList<BufferQuadGroup>> transparentQuadGroupsByBuffer,
 		ArrayList<ByteBuffer> withoutSsaoBuffers,
 		ArrayList<ArrayList<BufferQuadGroup>> withoutSsaoQuadGroupsByBuffer,
 		EDhApiTerrainVertexFormat vertexFormat)
@@ -413,7 +411,6 @@ public class LodRenderSection implements IDebugRenderable, AutoCloseable
 			opaqueBuffers, 
 			opaqueQuadGroupsByBuffer,
 			transparentBuffers,
-			transparentQuadGroupsByBuffer,
 			withoutSsaoBuffers,
 			withoutSsaoQuadGroupsByBuffer,
 			vertexFormat);

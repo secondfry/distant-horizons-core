@@ -249,7 +249,11 @@ public class RenderBufferHandler implements AutoCloseable
 			{
 				if (enableFrustumCulling)
 				{
-					long cullingPos = cullWholeRegions ? LodBufferContainer.getRegionPos(renderSection.pos) : renderSection.pos;
+					LodBufferContainer bufferContainer = renderSection.renderBufferContainer;
+					boolean useRegionPos = cullWholeRegions
+						&& bufferContainer != null
+						&& bufferContainer.usesRegionBuffers;
+					long cullingPos = useRegionPos ? bufferContainer.regionPos : renderSection.pos;
 					int blockMinX = DhSectionPos.getMinCornerBlockX(cullingPos);
 					int blockMinZ = DhSectionPos.getMinCornerBlockZ(cullingPos);
 					int blockWidth = DhSectionPos.getBlockWidth(cullingPos);
@@ -441,7 +445,9 @@ public class RenderBufferHandler implements AutoCloseable
 		
 		occlusionVisibleQuadCountRequested = true;
 		long visiblePercent = occlusionVisibleQuadCount * 100 / Math.max(occlusionTotalQuadCount, 1);
-		return "Occlusion Culling: [" + F3Screen.NUMBER_FORMAT.format(occlusionVisibleQuadCount) + "/" + F3Screen.NUMBER_FORMAT.format(occlusionTotalQuadCount) + "] quads visible (" + visiblePercent + "%)";
+		String visibleText = F3Screen.NUMBER_FORMAT.format(occlusionVisibleQuadCount);
+		String totalText = F3Screen.NUMBER_FORMAT.format(occlusionTotalQuadCount);
+		return "Occlusion Culling: [" + visibleText + "/" + totalText + "] quads visible (" + visiblePercent + "%)";
 	}
 	public String getShadowPassRenderDebugMenuString()
 	{

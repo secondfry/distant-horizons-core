@@ -24,6 +24,8 @@ public class BufferQuadGroup
 {
 	/** model quads come after the 6 box face directions */
 	public static final int MODEL_QUAD_LIST_INDEX = 6;
+	/** quarters of the section */
+	public static final int TILE_COUNT = 4;
 	
 	public final int quadListIndex;
 	public final int firstQuad;

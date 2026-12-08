@@ -31,12 +31,4 @@ public class OcclusionRegion
 			&& this.vertexBufferVersion == this.vertexBuffer.version;
 	}
 
-	/** the first of a buffer's commands */
-	public int getFirstCommand(int bufferIndex)
-	{
-		int slot = this.slots.getInt(bufferIndex / AbstractOcclusionCuller.BUFFERS_PER_SLOT);
-		return slot * AbstractOcclusionCuller.GROUPS_PER_SLOT
-			+ (bufferIndex % AbstractOcclusionCuller.BUFFERS_PER_SLOT) * AbstractOcclusionCuller.GROUPS_PER_BUFFER;
-	}
-
 }

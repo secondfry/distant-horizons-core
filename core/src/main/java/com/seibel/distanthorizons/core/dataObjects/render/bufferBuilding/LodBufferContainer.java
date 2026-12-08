@@ -24,6 +24,7 @@ import com.seibel.distanthorizons.api.interfaces.render.renderDef.AbstractDhApiR
 import com.seibel.distanthorizons.api.interfaces.render.renderDef.objects.IDhApiTerrainBufferContainer;
 import com.seibel.distanthorizons.api.interfaces.render.renderDef.objects.IDhApiVertexBufferWrapper;
 import com.seibel.distanthorizons.api.objects.math.DhApiVec3i;
+import com.seibel.distanthorizons.core.config.Config;
 import com.seibel.distanthorizons.core.dependencyInjection.SingletonInjector;
 import com.seibel.distanthorizons.core.logging.DhLogger;
 import com.seibel.distanthorizons.core.logging.DhLoggerBuilder;
@@ -68,10 +69,12 @@ public class LodBufferContainer implements IDhApiTerrainBufferContainer, AutoClo
 	/** the position closest to minimum X/Z infinity and the level's lowest Y */
 	public final DhApiVec3i minCornerBlockPos;
 	public final long pos;
-	/** nearby sections share a region */
+	/** nearby sections share a region while occlusion culling is on */
 	public final long regionPos;
 	/** DH's own LOD vertices are relative to this */
 	public final DhApiVec3i regionCornerBlockPos;
+	/** false for other mods' render definitions */
+	public boolean usesRegionBuffers = false;
 	private final EDhApiTerrainVertexFormat vertexFormat;
 	
 	public boolean buffersUploaded = false;
@@ -96,7 +99,7 @@ public class LodBufferContainer implements IDhApiTerrainBufferContainer, AutoClo
 	//region
 	
 	/** 4x4 sections, fewer at the widest detail levels */
-	public static long getRegionPos(long sectionPos)
+	private static long getRegionPos(long sectionPos)
 	{
 		byte detailLevel = DhSectionPos.getDetailLevel(sectionPos);
 		byte regionDetailLevel = (byte) Math.max(detailLevel, Math.min(detailLevel + REGION_DETAIL_LEVEL_OFFSET, MAX_REGION_DETAIL_LEVEL));
@@ -108,7 +111,7 @@ public class LodBufferContainer implements IDhApiTerrainBufferContainer, AutoClo
 	{
 		this.pos = pos;
 		this.minCornerBlockPos = new DhApiVec3i(minCornerBlockPos.getX(), minCornerBlockPos.getY(), minCornerBlockPos.getZ());
-		this.regionPos = getRegionPos(pos);
+		this.regionPos = Config.Client.Advanced.Graphics.Experimental.occlusionCulling.get() ? getRegionPos(pos) : pos;
 		this.regionCornerBlockPos = new DhApiVec3i(DhSectionPos.getMinCornerBlockX(this.regionPos), minCornerBlockPos.getY(), DhSectionPos.getMinCornerBlockZ(this.regionPos));
 		this.vertexFormat = vertexFormat;
 		this.vboOpaqueWrappers = new IDhApiVertexBufferWrapper[0];
@@ -143,6 +146,9 @@ public class LodBufferContainer implements IDhApiTerrainBufferContainer, AutoClo
 	
 	@Override public DhApiVec3i getMinCornerBlockPos() { return this.minCornerBlockPos; }
 	
+	/** false if it was made while occlusion culling was off */
+	public boolean isInRegion() { return this.regionPos == getRegionPos(this.pos); }
+
 	public boolean isIncompatibleWith(AbstractDhApiRenderDefinition renderDefinition)
 	{
 		return this.renderDef != renderDefinition
@@ -164,7 +170,6 @@ public class LodBufferContainer implements IDhApiTerrainBufferContainer, AutoClo
 		ArrayList<ByteBuffer> opaqueBuffers,
 		ArrayList<ArrayList<BufferQuadGroup>> opaqueQuadGroupsByBuffer,
 		ArrayList<ByteBuffer> transparentBuffers,
-		ArrayList<ArrayList<BufferQuadGroup>> transparentQuadGroupsByBuffer,
 		ArrayList<ByteBuffer> withoutSsaoBuffers,
 		ArrayList<ArrayList<BufferQuadGroup>> withoutSsaoQuadGroupsByBuffer,
 		EDhApiTerrainVertexFormat vertexFormat
@@ -231,7 +236,8 @@ public class LodBufferContainer implements IDhApiTerrainBufferContainer, AutoClo
 				}
 				
 				createBufferWrappers(bufferContainer, bufferContainer.vboOpaqueWrappers, opaqueBuffers, opaqueQuadGroupsByBuffer);
-				createBufferWrappers(bufferContainer, bufferContainer.vboTransparentWrappers, transparentBuffers, transparentQuadGroupsByBuffer);
+				// transparent LODs aren't culled
+				createBufferWrappers(bufferContainer, bufferContainer.vboTransparentWrappers, transparentBuffers, null);
 				createBufferWrappers(bufferContainer, bufferContainer.vboWithoutSsaoWrappers, withoutSsaoBuffers, withoutSsaoQuadGroupsByBuffer);
 				
 				createFuture.complete(null);
@@ -348,7 +354,7 @@ public class LodBufferContainer implements IDhApiTerrainBufferContainer, AutoClo
 		LodBufferContainer bufferContainer,
 		IDhApiVertexBufferWrapper[] vboWrappers, 
 		ArrayList<ByteBuffer> vertexBuffers,
-		ArrayList<ArrayList<BufferQuadGroup>> quadGroupsByBuffer)
+		@Nullable ArrayList<ArrayList<BufferQuadGroup>> quadGroupsByBuffer)
 	{
 		for (int i = 0; i < vertexBuffers.size(); i++)
 		{
@@ -363,7 +369,9 @@ public class LodBufferContainer implements IDhApiTerrainBufferContainer, AutoClo
 				// render definitions from other mods have their own buffers
 				if (vboWrappers[i] instanceof AbstractSectionVertexBuffer)
 				{
-					((AbstractSectionVertexBuffer<?>) vboWrappers[i]).setRegion(bufferContainer.regionPos, bufferContainer.minCornerBlockPos, quadGroupsByBuffer.get(i));
+					bufferContainer.usesRegionBuffers = true;
+					ArrayList<BufferQuadGroup> quadGroups = (quadGroupsByBuffer != null) ? quadGroupsByBuffer.get(i) : null;
+					((AbstractSectionVertexBuffer<?>) vboWrappers[i]).setRegion(bufferContainer.regionPos, bufferContainer.minCornerBlockPos, quadGroups);
 				}
 			}
 		}

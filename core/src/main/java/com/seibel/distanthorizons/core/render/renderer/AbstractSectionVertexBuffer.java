@@ -19,15 +19,18 @@ public abstract class AbstractSectionVertexBuffer<TBuffer> implements IDhApiVert
 
 	private long regionPos;
 	private DhApiVec3i sectionCornerBlockPos;
+	/** null if this buffer isn't culled */
+	@Nullable
 	private ArrayList<BufferQuadGroup> quadGroups;
 	/** call before uploading */
-	public void setRegion(long regionPos, DhApiVec3i sectionCornerBlockPos, ArrayList<BufferQuadGroup> quadGroups)
+	public void setRegion(long regionPos, DhApiVec3i sectionCornerBlockPos, @Nullable ArrayList<BufferQuadGroup> quadGroups)
 	{
 		this.regionPos = regionPos;
 		this.sectionCornerBlockPos = sectionCornerBlockPos;
 		this.quadGroups = quadGroups;
 	}
 	public DhApiVec3i getSectionCornerBlockPos() { return this.sectionCornerBlockPos; }
+	@Nullable
 	public ArrayList<BufferQuadGroup> getQuadGroups() { return this.quadGroups; }
 
 	/** null until uploaded */
@@ -39,15 +42,9 @@ public abstract class AbstractSectionVertexBuffer<TBuffer> implements IDhApiVert
 	/** null if this buffer isn't culled */
 	@Nullable
 	private OcclusionRegion occlusionRegion = null;
-	private int occlusionRegionIndex = -1;
 	@Nullable
 	public OcclusionRegion getOcclusionRegion() { return this.occlusionRegion; }
-	public int getOcclusionRegionIndex() { return this.occlusionRegionIndex; }
-	public void setOcclusionRegion(@Nullable OcclusionRegion region, int regionIndex)
-	{
-		this.occlusionRegion = region;
-		this.occlusionRegionIndex = regionIndex;
-	}
+	public void setOcclusionRegion(@Nullable OcclusionRegion region) { this.occlusionRegion = region; }
 
 	/** false if this buffer can't be drawn right now */
 	public boolean canDraw() { return this.vertexRange != null; }

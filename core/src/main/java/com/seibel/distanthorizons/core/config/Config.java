@@ -999,6 +999,8 @@ public class Config
 						.comment(""
 							+ "If enabled, LODs the camera can't see aren't drawn. \n"
 							+ "")
+						// LOD buffers are only grouped by region while it's on
+						.addListener(ReloadLodsConfigEventHandler.INSTANT_INSTANCE)
 						.build();
 					
 					public static ConfigEntry<String> ignoredDimensionCsv = new ConfigEntry.Builder<String>()

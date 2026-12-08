@@ -71,7 +71,12 @@ public abstract class AbstractRegionVertexAllocator<TBuffer>
 
 		int offsetX = sectionCornerBlockPos.x - DhSectionPos.getMinCornerBlockX(regionPos);
 		int offsetZ = sectionCornerBlockPos.z - DhSectionPos.getMinCornerBlockZ(regionPos);
-		rebasePositions(vertexData, bytesPerVertex, offsetX, offsetZ);
+		// regions are single sections while occlusion culling is off
+		if (offsetX != 0
+			|| offsetZ != 0)
+		{
+			rebasePositions(vertexData, bytesPerVertex, offsetX, offsetZ);
+		}
 
 		// drawn on its own until the region is packed
 		long byteCount = vertexData.remaining();

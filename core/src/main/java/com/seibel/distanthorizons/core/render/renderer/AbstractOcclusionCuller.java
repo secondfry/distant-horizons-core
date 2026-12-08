@@ -1,5 +1,6 @@
 package com.seibel.distanthorizons.core.render.renderer;
 
+import com.seibel.distanthorizons.api.enums.config.EDhApiRenderingApi;
 import com.seibel.distanthorizons.api.interfaces.render.renderDef.objects.IDhApiTerrainBufferContainer;
 import com.seibel.distanthorizons.api.interfaces.render.renderDef.objects.IDhApiVertexBufferWrapper;
 import com.seibel.distanthorizons.api.objects.math.DhApiVec3i;
@@ -8,11 +9,14 @@ import com.seibel.distanthorizons.core.config.Config;
 import com.seibel.distanthorizons.core.dataObjects.render.bufferBuilding.BufferQuadGroup;
 import com.seibel.distanthorizons.core.dataObjects.render.bufferBuilding.LodBufferContainer;
 import com.seibel.distanthorizons.core.dependencyInjection.ModAccessorInjector;
+import com.seibel.distanthorizons.core.dependencyInjection.SingletonInjector;
+import com.seibel.distanthorizons.core.jar.EPlatform;
 import com.seibel.distanthorizons.core.render.RenderBufferHandler;
+import com.seibel.distanthorizons.core.wrapperInterfaces.minecraft.IMinecraftRenderWrapper;
 import com.seibel.distanthorizons.core.wrapperInterfaces.modAccessor.IIrisAccessor;
+import com.seibel.distanthorizons.coreapi.util.MathUtil;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import org.jetbrains.annotations.Nullable;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -25,11 +29,12 @@ import java.util.function.Function;
 public abstract class AbstractOcclusionCuller
 {
 	private static final IIrisAccessor IRIS_ACCESSOR = ModAccessorInjector.INSTANCE.get(IIrisAccessor.class);
+	private static final IMinecraftRenderWrapper MC_RENDER = SingletonInjector.INSTANCE.get(IMinecraftRenderWrapper.class);
 
-	/** 7 quad lists times 4 tiles */
-	public static final int GROUPS_PER_BUFFER = 28;
+	/** every quad list in every tile */
+	private static final int GROUPS_PER_BUFFER = (BufferQuadGroup.MODEL_QUAD_LIST_INDEX + 1) * BufferQuadGroup.TILE_COUNT;
 	/** one draw covers this many buffers */
-	public static final int BUFFERS_PER_SLOT = 16;
+	private static final int BUFFERS_PER_SLOT = 16;
 	public static final int GROUPS_PER_SLOT = BUFFERS_PER_SLOT * GROUPS_PER_BUFFER;
 
 	/** doubled whenever every slot is used */
@@ -63,12 +68,11 @@ public abstract class AbstractOcclusionCuller
 	private long drawnQuadCount = 0;
 
 	private final Long2ObjectOpenHashMap<OcclusionRegion> opaqueRegionsByPos = new Long2ObjectOpenHashMap<>();
-	private final Long2ObjectOpenHashMap<OcclusionRegion> transparentRegionsByPos = new Long2ObjectOpenHashMap<>();
 	private final Long2ObjectOpenHashMap<OcclusionRegion> withoutSsaoRegionsByPos = new Long2ObjectOpenHashMap<>();
 	/** this frame's regions, near to far */
 	public final ArrayList<OcclusionRegion> drawnOpaqueRegions = new ArrayList<>();
 	public final ArrayList<OcclusionRegion> drawnWithoutSsaoRegions = new ArrayList<>();
-	/** this frame's containers with buffers that aren't packed yet */
+	/** this frame's containers with buffers drawn on their own */
 	public final ArrayList<LodBufferContainer> separateOpaqueContainers = new ArrayList<>();
 	public final ArrayList<LodBufferContainer> separateWithoutSsaoContainers = new ArrayList<>();
 	private int regionUpdateIndex = 0;
@@ -93,6 +97,8 @@ public abstract class AbstractOcclusionCuller
 	/** remakes the GPU side of every slot */
 	protected abstract void createGpuSlots(int slotCapacity);
 
+	protected abstract void closeGpuSlots();
+
 	protected abstract void uploadGroupTable(int slot, ByteBuffer table);
 
 	/** goes into last frame's visible commands */
@@ -114,7 +120,7 @@ public abstract class AbstractOcclusionCuller
 
 		for (AbstractSectionVertexBuffer<?> buffer : region.buffers)
 		{
-			buffer.setOcclusionRegion(null, -1);
+			buffer.setOcclusionRegion(null);
 		}
 		region.buffers.clear();
 		region.largestBuffer = null;
@@ -129,10 +135,6 @@ public abstract class AbstractOcclusionCuller
 		{
 			region.slots.clear();
 		}
-		for (OcclusionRegion region : this.transparentRegionsByPos.values())
-		{
-			region.slots.clear();
-		}
 		for (OcclusionRegion region : this.withoutSsaoRegionsByPos.values())
 		{
 			region.slots.clear();
@@ -141,7 +143,7 @@ public abstract class AbstractOcclusionCuller
 		this.slotCapacity = slotCapacity;
 		this.freeSlots.clear();
 		this.usedSlotCount = 0;
-		this.commandRowCount = (slotCapacity * SLOT_COMMAND_INTS + COMMAND_TEXTURE_WIDTH - 1) / COMMAND_TEXTURE_WIDTH;
+		this.commandRowCount = MathUtil.ceilDiv(slotCapacity * SLOT_COMMAND_INTS, COMMAND_TEXTURE_WIDTH);
 
 		this.createGpuSlots(slotCapacity);
 	}
@@ -237,7 +239,7 @@ public abstract class AbstractOcclusionCuller
 	/** returns false if the slots ran out and can still grow */
 	private boolean tryAssignSlots(OcclusionRegion region)
 	{
-		int slotCount = (region.buffers.size() + BUFFERS_PER_SLOT - 1) / BUFFERS_PER_SLOT;
+		int slotCount = MathUtil.ceilDiv(region.buffers.size(), BUFFERS_PER_SLOT);
 		for (int slotIndex = 0; slotIndex < slotCount; slotIndex++)
 		{
 			int slot = this.tryCreateSlot();
@@ -267,7 +269,7 @@ public abstract class AbstractOcclusionCuller
 		for (int bufferIndex = 0; bufferIndex < region.buffers.size(); bufferIndex++)
 		{
 			AbstractSectionVertexBuffer<?> buffer = region.buffers.get(bufferIndex);
-			buffer.setOcclusionRegion(region, bufferIndex);
+			buffer.setOcclusionRegion(region);
 			region.vertexBuffer = buffer.getVertexRange().region;
 
 			if (region.largestBuffer == null
@@ -313,13 +315,20 @@ public abstract class AbstractOcclusionCuller
 	/** returns false if the slots ran out and can still grow */
 	private boolean tryUpdateRegions(
 		IDhApiReadOnlyList<? extends IDhApiTerrainBufferContainer> bufferContainers,
-		Long2ObjectOpenHashMap<OcclusionRegion> regionsByPos, @Nullable ArrayList<OcclusionRegion> drawnRegions,
-		@Nullable ArrayList<LodBufferContainer> separateContainers, Function<LodBufferContainer, IDhApiVertexBufferWrapper[]> getBuffers)
+		Long2ObjectOpenHashMap<OcclusionRegion> regionsByPos, ArrayList<OcclusionRegion> drawnRegions,
+		ArrayList<LodBufferContainer> separateContainers, Function<LodBufferContainer, IDhApiVertexBufferWrapper[]> getBuffers)
 	{
 		// this frame's buffers by region
 		for (int containerIndex = 0; containerIndex < bufferContainers.size(); containerIndex++)
 		{
 			LodBufferContainer bufferContainer = (LodBufferContainer) bufferContainers.get(containerIndex);
+			// made while occlusion culling was off
+			if (!bufferContainer.isInRegion())
+			{
+				separateContainers.add(bufferContainer);
+				continue;
+			}
+
 			OcclusionRegion region = regionsByPos.get(bufferContainer.regionPos);
 			if (region == null)
 			{
@@ -332,10 +341,7 @@ public abstract class AbstractOcclusionCuller
 				region.updateIndex = this.regionUpdateIndex;
 				region.firstContainer = bufferContainer;
 				region.nextBuffers.clear();
-				if (drawnRegions != null)
-				{
-					drawnRegions.add(region);
-				}
+				drawnRegions.add(region);
 			}
 
 			IDhApiVertexBufferWrapper[] bufferWrappers = getBuffers.apply(bufferContainer);
@@ -360,8 +366,7 @@ public abstract class AbstractOcclusionCuller
 				}
 			}
 
-			if (hasSeparateBuffers
-				&& separateContainers != null)
+			if (hasSeparateBuffers)
 			{
 				separateContainers.add(bufferContainer);
 			}
@@ -432,7 +437,6 @@ public abstract class AbstractOcclusionCuller
 		this.separateWithoutSsaoContainers.clear();
 
 		if (!this.tryUpdateRegions(bufferContainers, this.opaqueRegionsByPos, this.drawnOpaqueRegions, this.separateOpaqueContainers, LodBufferContainer::getVboOpaqueWrappers)
-			|| !this.tryUpdateRegions(bufferContainers, this.transparentRegionsByPos, null, null, LodBufferContainer::getVboTransparentWrappers)
 			|| !this.tryUpdateRegions(bufferContainers, this.withoutSsaoRegionsByPos, this.drawnWithoutSsaoRegions, this.separateWithoutSsaoContainers, LodBufferContainer::getVboWithoutSsaoWrappers))
 		{
 			return false;
@@ -457,6 +461,37 @@ public abstract class AbstractOcclusionCuller
 		}
 	}
 
+	private void releaseRegions(Long2ObjectOpenHashMap<OcclusionRegion> regionsByPos)
+	{
+		for (OcclusionRegion region : regionsByPos.values())
+		{
+			this.clearRegion(region);
+		}
+		regionsByPos.clear();
+	}
+
+	/** frees the slots' GPU memory while occlusion culling is off */
+	public void releaseSlots()
+	{
+		if (this.slotCapacity == 0)
+		{
+			return;
+		}
+
+		this.releaseRegions(this.opaqueRegionsByPos);
+		this.releaseRegions(this.withoutSsaoRegionsByPos);
+		this.drawnSlots.clear();
+		this.drawnOpaqueRegions.clear();
+		this.drawnWithoutSsaoRegions.clear();
+		this.separateOpaqueContainers.clear();
+		this.separateWithoutSsaoContainers.clear();
+
+		this.slotCapacity = 0;
+		this.freeSlots.clear();
+		this.usedSlotCount = 0;
+		this.closeGpuSlots();
+	}
+
 	//endregion
 
 
@@ -468,8 +503,11 @@ public abstract class AbstractOcclusionCuller
 
 	public boolean isEnabled()
 	{
+		boolean supported = this.isSupported()
+			// macOS only culls with Vulkan
+			&& (EPlatform.get() != EPlatform.MACOS || MC_RENDER.getMcRenderingApi() == EDhApiRenderingApi.VULKAN);
 		// forced off when this renderer can't cull
-		Config.Client.Advanced.Graphics.Experimental.occlusionCulling.setMcVersionOverrideValue(this.isSupported() ? null : false);
+		Config.Client.Advanced.Graphics.Experimental.occlusionCulling.setMcVersionOverrideValue(supported ? null : false);
 
 		boolean isShadowPass = (IRIS_ACCESSOR != null && IRIS_ACCESSOR.isRenderingShadowPass());
 		return Config.Client.Advanced.Graphics.Experimental.occlusionCulling.get()
@@ -484,8 +522,9 @@ public abstract class AbstractOcclusionCuller
 		{
 			for (int command = slot * GROUPS_PER_SLOT; command < (slot + 1) * GROUPS_PER_SLOT; command++)
 			{
-				// index count times instance count
-				visibleQuadCount += (long) commands.get(command * INTS_PER_COMMAND) * commands.get(command * INTS_PER_COMMAND + 1) / 6;
+				int indexCount = commands.get(command * INTS_PER_COMMAND);
+				int instanceCount = commands.get(command * INTS_PER_COMMAND + 1);
+				visibleQuadCount += (long) indexCount * instanceCount / 6;
 			}
 		}
 		return visibleQuadCount;

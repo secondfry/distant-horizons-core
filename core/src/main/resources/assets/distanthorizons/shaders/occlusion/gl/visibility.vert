@@ -240,7 +240,9 @@ void main()
     int quadCount = boxMaxAndQuadCount.w;
     
     bool visible = false;
-    if (quadCount != 0)
+    // only the instance count uses the test
+    if (quadCount != 0
+        && commandInt == 1)
     {
         // same as the terrain shader
         ivec3 sectionOffset = sectionCornerAndQuadList.xyz - uCorseCameraPos;
