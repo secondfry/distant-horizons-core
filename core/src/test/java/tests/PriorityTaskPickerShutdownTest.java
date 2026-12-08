@@ -9,8 +9,10 @@ import org.junit.Test;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.Assert.*;
 
@@ -43,6 +45,48 @@ public class PriorityTaskPickerShutdownTest
 		finally
 		{
 			newWorld.shutdownNow();
+		}
+	}
+
+	@Test
+	public void forcedShutdownDiscardsRawWorkerTasks() throws Exception
+	{
+		ConfigEntry<Integer> threadCount = Config.Common.MultiThreading.numberOfThreads;
+		int previousThreadCount = threadCount.get();
+		threadCount.setWithoutFiringEvents(1);
+		PriorityTaskPicker picker = new PriorityTaskPicker();
+		CountDownLatch release = new CountDownLatch(1);
+		try
+		{
+			PriorityTaskPicker.Executor executor = picker.createExecutor("Render Loader");
+			CountDownLatch workerStarted = new CountDownLatch(1);
+			executor.runTask(() ->
+			{
+				workerStarted.countDown();
+				try
+				{
+					release.await();
+				}
+				catch (InterruptedException e)
+				{
+					Thread.currentThread().interrupt();
+				}
+			});
+			assertTrue(workerStarted.await(5, TimeUnit.SECONDS));
+			AtomicBoolean rawRenderTaskRan = new AtomicBoolean();
+			FutureTask<Void> rawFuture = new FutureTask<>(() -> rawRenderTaskRan.set(true), null);
+			executor.runTask(rawFuture);
+
+			picker.shutdownNow();
+
+			assertFalse("Forced shutdown ran the stale render task", rawRenderTaskRan.get());
+			assertTrue("Forced shutdown did not cancel the raw future", rawFuture.isCancelled());
+		}
+		finally
+		{
+			release.countDown();
+			picker.shutdownNow();
+			threadCount.setWithoutFiringEvents(previousThreadCount);
 		}
 	}
 

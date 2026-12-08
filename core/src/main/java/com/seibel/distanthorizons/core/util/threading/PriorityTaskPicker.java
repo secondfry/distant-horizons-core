@@ -236,7 +236,7 @@ public class PriorityTaskPicker
 				{
 					if (!executor.awaitTermination(5, TimeUnit.SECONDS))
 					{
-						executor.shutdownNow().forEach(task -> cancelFutureTask(((TrackedRunnable) task).command));
+						executor.shutdownNow().forEach(PriorityTaskPicker::cancelFutureTask);
 					}
 				}
 			}
@@ -249,9 +249,10 @@ public class PriorityTaskPicker
 	
 	private static void cancelFutureTask(Runnable task)
 	{
-		if (task instanceof Future<?>)
+		Runnable command = task instanceof TrackedRunnable ? ((TrackedRunnable) task).command : task;
+		if (command instanceof Future<?>)
 		{
-			((Future<?>) task).cancel(false);
+			((Future<?>) command).cancel(false);
 		}
 	}
 
